@@ -19,7 +19,7 @@ import Swal from 'sweetalert2';
           </svg>
           Descargar Layout
         </button>
-        <button class="btn btn-primary" (click)="showUploadDialog = true">
+        <button class="btn btn-primary" (click)="openUploadModal()">
           <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/>
           </svg>
@@ -85,7 +85,7 @@ import Swal from 'sweetalert2';
 
     <!-- ══ UPLOAD MODAL ══ -->
     <div class="modal-overlay" *ngIf="showUploadDialog" (click)="showUploadDialog = false">
-      <div class="modal" style="width: min(500px, 96vw);" (click)="$event.stopPropagation()">
+      <div class="modal" style="width: min(580px, 96vw);" (click)="$event.stopPropagation()">
         <div class="modal-header">
           <span class="modal-title">Carga Masiva de Códigos</span>
           <button class="modal-close" (click)="showUploadDialog = false">
@@ -96,7 +96,7 @@ import Swal from 'sweetalert2';
         </div>
         <div class="modal-body" style="padding: 22px;">
           <div class="form-group">
-            <label class="form-label" style="margin-bottom: 12px;">Tipo de Carga</label>
+            <label class="form-label" style="margin-bottom: 10px;">Tipo de Carga</label>
             <div style="display: flex; gap: 20px;">
               <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; font-weight: 600;">
                 <input type="radio" name="uploadType" [(ngModel)]="uploadType" value="entrada" />
@@ -109,19 +109,44 @@ import Swal from 'sweetalert2';
             </div>
           </div>
 
-          <div style="background:#f8fafc; border:2px dashed var(--gray-200); border-radius:10px; padding:30px; text-align:center; margin-bottom:16px;">
-            <svg width="32" height="32" fill="none" stroke="var(--gray-400)" viewBox="0 0 24 24" style="margin:0 auto 12px; display:block;">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/>
-            </svg>
-            <input type="file" accept=".csv" (change)="onFileSelected($event)" style="font-size:13px;" />
+          <div class="form-group">
+            <label class="form-label">Asociar al Proyecto <span class="required">*</span></label>
+            <select class="form-control" [(ngModel)]="uploadProjectId" (change)="onUploadProjectChange()">
+              <option [ngValue]="null">— Selecciona un Proyecto —</option>
+              <option *ngFor="let p of projects" [value]="p.idProyecto">
+                [ID {{ p.idProyecto }}] {{ p.Proyecto }} ({{ p.multiRecompensa == 1 ? 'Multirecompensa' : 'Individual' }})
+              </option>
+            </select>
           </div>
 
-          <p style="font-size: 12px; color: var(--gray-400);">Asegúrate de que el archivo CSV siga el formato del layout descargable.</p>
+          <div class="form-group" *ngIf="uploadType === 'salida' || !isUploadProjectMulti()">
+            <label class="form-label">Recompensa {{ uploadType === 'salida' ? '*' : '(Opcional — se toma la del proyecto)' }}</label>
+            <select class="form-control" [(ngModel)]="uploadRewardId">
+              <option [ngValue]="null">— Automática del Proyecto —</option>
+              <option *ngFor="let r of rewards" [value]="r.idRecompensa">[ID {{ r.idRecompensa }}] {{ r.Nombre }}</option>
+            </select>
+          </div>
+
+          <div style="background:#f0f9ff; border:1px solid #bae6fd; border-radius:10px; padding:14px; margin-bottom:16px;">
+            <label style="font-size:12px; font-weight:700; color:#0369a1; text-transform:uppercase; display:block; margin-bottom:8px;">
+              📄 Opción 1: Cargar archivo CSV
+            </label>
+            <input type="file" accept=".csv,.txt" (change)="onFileSelected($event)" class="form-control" style="padding:6px; font-size:13px;" />
+            <small style="color:#0369a1; font-size:11px; display:block; margin-top:4px;">
+              Puede ser una sola columna con puros códigos (1 por fila), o el layout completo (<code>Codigo,idProyecto,idRecompensa</code>).
+            </small>
+          </div>
+
+          <div class="form-group" *ngIf="uploadType === 'entrada'" style="margin-bottom: 6px;">
+            <label class="form-label">✍️ Opción 2: Pegar Códigos de Entrada directamente (1 por línea)</label>
+            <textarea class="form-control" rows="5" [(ngModel)]="pastedCodesText" placeholder="CODIGO0001&#10;CODIGO0002&#10;CODIGO0003"></textarea>
+            <small style="color:var(--gray-500); font-size:11.5px;">{{ countPastedCodes() }} códigos detectados</small>
+          </div>
         </div>
         <div class="modal-footer">
           <button class="btn btn-secondary" (click)="showUploadDialog = false">Cancelar</button>
-          <button class="btn btn-primary" [disabled]="uploading || !selectedFile" (click)="uploadFile()">
-            {{ uploading ? 'Subiendo...' : 'Subir Archivo' }}
+          <button class="btn btn-primary" [disabled]="uploading || (!selectedFile && !countPastedCodes())" (click)="submitCodes()">
+            {{ uploading ? 'Cargando...' : 'Cargar Códigos' }}
           </button>
         </div>
       </div>
@@ -132,11 +157,15 @@ export class CodesComponent implements OnInit {
   codes: any[] = [];
   filteredCodes: any[] = [];
   projects: any[] = [];
+  rewards: any[] = [];
   selectedProjectId: any = null;
   searchQuery: string = '';
   loading: boolean = false;
   showUploadDialog: boolean = false;
   uploadType: string = 'entrada';
+  uploadProjectId: any = null;
+  uploadRewardId: any = null;
+  pastedCodesText: string = '';
 
   selectedFile: File | null = null;
   uploading: boolean = false;
@@ -145,20 +174,28 @@ export class CodesComponent implements OnInit {
 
   ngOnInit() {
     this.loadProjects();
+    this.loadRewards();
     this.loadCodes();
   }
 
   loadProjects() {
     this.http.get<any[]>('backend/admin_api.php?action=get_projects').subscribe(data => {
-      this.projects = data;
+      this.projects = Array.isArray(data) ? data : [];
+    });
+  }
+
+  loadRewards() {
+    this.http.get<any[]>('backend/admin_api.php?action=get_rewards').subscribe(data => {
+      this.rewards = Array.isArray(data) ? data : [];
     });
   }
 
   loadCodes() {
     this.loading = true;
-    this.http.get<any[]>('backend/admin_api.php?action=get_codes').subscribe({
+    const projParam = (this.selectedProjectId && this.selectedProjectId !== 'null') ? `&idProyecto=${this.selectedProjectId}` : '';
+    this.http.get<any[]>(`backend/admin_api.php?action=get_codes${projParam}`).subscribe({
       next: data => {
-        this.codes = data;
+        this.codes = Array.isArray(data) ? data : [];
         this.applyFilters();
         this.loading = false;
       },
@@ -169,7 +206,7 @@ export class CodesComponent implements OnInit {
   }
 
   onProjectChange() {
-    this.applyFilters();
+    this.loadCodes();
   }
 
   onSearch() {
@@ -188,6 +225,33 @@ export class CodesComponent implements OnInit {
     window.open(`backend/admin_api.php?action=download_layout&type=${this.uploadType}`, '_blank');
   }
 
+  openUploadModal() {
+    this.selectedFile = null;
+    this.pastedCodesText = '';
+    this.uploadType = 'entrada';
+    this.uploadProjectId = (this.selectedProjectId && this.selectedProjectId !== 'null') ? this.selectedProjectId : null;
+    this.onUploadProjectChange();
+    this.showUploadDialog = true;
+  }
+
+  onUploadProjectChange() {
+    const proj = this.projects.find(p => p.idProyecto == this.uploadProjectId);
+    this.uploadRewardId = proj && proj.idRecompensa ? proj.idRecompensa : null;
+  }
+
+  isUploadProjectMulti(): boolean {
+    const proj = this.projects.find(p => p.idProyecto == this.uploadProjectId);
+    return !!(proj && proj.multiRecompensa == 1);
+  }
+
+  countPastedCodes(): number {
+    if (!this.pastedCodesText) return 0;
+    return this.pastedCodesText
+      .split(/\r?\n/)
+      .map(l => l.trim())
+      .filter(l => l.length > 0).length;
+  }
+
   onFileSelected(event: Event) {
     const input = event.target as HTMLInputElement;
     if (input.files && input.files.length) {
@@ -195,21 +259,87 @@ export class CodesComponent implements OnInit {
     }
   }
 
+  submitCodes() {
+    if (this.selectedFile) {
+      this.uploadFile();
+      return;
+    }
+
+    if (this.uploadType === 'entrada' && this.countPastedCodes() > 0) {
+      if (!this.uploadProjectId || this.uploadProjectId === 'null') {
+        Swal.fire('Proyecto requerido', 'Por favor selecciona el proyecto al que pertenecen los códigos.', 'warning');
+        return;
+      }
+      const codes = this.pastedCodesText
+        .split(/\r?\n/)
+        .map(l => l.split(/[,;\t]/)[0].trim())
+        .filter(l => l.length > 0);
+
+      this.uploading = true;
+      const payload = {
+        idProyecto: Number(this.uploadProjectId),
+        idRecompensa: this.uploadRewardId ? Number(this.uploadRewardId) : 0,
+        codes
+      };
+
+      this.http.post<any>('backend/admin_api.php?action=add_entry_codes', payload).subscribe({
+        next: (res) => {
+          this.uploading = false;
+          if (res && res.error) {
+            Swal.fire('Error', res.error, 'error');
+            return;
+          }
+          this.showUploadDialog = false;
+          this.pastedCodesText = '';
+          this.selectedProjectId = payload.idProyecto;
+          Swal.fire({
+            title: 'Carga Completada',
+            text: `Se importaron ${res.imported} códigos de entrada. Duplicados/Omitidos: ${res.errors}`,
+            icon: 'success'
+          });
+          this.loadCodes();
+        },
+        error: () => {
+          this.uploading = false;
+          Swal.fire('Error', 'No se pudieron guardar los códigos de entrada.', 'error');
+        }
+      });
+    }
+  }
+
   uploadFile() {
     if (!this.selectedFile) return;
+    if (this.uploadType === 'salida' && (!this.uploadProjectId || !this.uploadRewardId)) {
+      Swal.fire('Datos requeridos', 'Selecciona Proyecto y Recompensa para los códigos de salida (o cárgalos desde Recompensas → Códigos).', 'warning');
+      return;
+    }
+
     this.uploading = true;
     const formData = new FormData();
     formData.append('file', this.selectedFile);
+    if (this.uploadProjectId && this.uploadProjectId !== 'null') {
+      formData.append('idProyecto', String(this.uploadProjectId));
+    }
+    if (this.uploadRewardId && this.uploadRewardId !== 'null') {
+      formData.append('idRecompensa', String(this.uploadRewardId));
+    }
 
     this.http.post(`backend/admin_api.php?action=upload_codes&type=${this.uploadType}`, formData).subscribe({
       next: (res: any) => {
         this.uploading = false;
+        if (res && res.error) {
+          Swal.fire('Error', res.error, 'error');
+          return;
+        }
         this.showUploadDialog = false;
         this.selectedFile = null;
+        if (this.uploadProjectId && this.uploadProjectId !== 'null') {
+          this.selectedProjectId = this.uploadProjectId;
+        }
         Swal.fire({
           title: 'Carga Completada',
           text: `Se importaron ${res.imported} registros. Errores/Duplicados: ${res.errors}`,
-          icon: 'success'
+          icon: res.imported > 0 ? 'success' : 'warning'
         });
         this.loadCodes();
       },

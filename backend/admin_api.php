@@ -57,6 +57,9 @@ try {
         case 'get_codes':
             getCodes($mysqli);
             break;
+        case 'add_entry_codes':
+            addEntryCodes($mysqli);
+            break;
         case 'get_exit_codes':
             getExitCodes($mysqli);
             break;
@@ -831,10 +834,83 @@ function getUsers($mysqli) {
 }
 
 function getCodes($mysqli) {
-    $res = $mysqli->query("SELECT * FROM tblCodigoEntrada ORDER BY idCodigoEntrada DESC LIMIT 1000");
+    $idProyecto = (int)($_GET['idProyecto'] ?? 0);
+    $where = $idProyecto > 0 ? " WHERE idProyecto = $idProyecto " : "";
+    $res = $mysqli->query("SELECT * FROM tblCodigoEntrada" . $where . " ORDER BY idCodigoEntrada DESC LIMIT 1000");
     $data = [];
-    while($row = $res->fetch_assoc()) $data[] = $row;
+    if ($res) {
+        while($row = $res->fetch_assoc()) $data[] = $row;
+    }
     echo json_encode($data);
+}
+
+function resolveProjectDefaultsForCodes($mysqli, $idProj, &$projCache) {
+    if (!isset($projCache[$idProj])) {
+        $resP = $mysqli->query("SELECT multiRecompensa, urlExterna, idRecompensa FROM tblProyecto WHERE idProyecto = " . (int)$idProj);
+        $rowP = $resP ? $resP->fetch_assoc() : null;
+        $esUrl = ($rowP && (!empty(trim((string)($rowP['urlExterna'] ?? ''))) || (int)($rowP['multiRecompensa'] ?? 0) === 1)) ? 1 : 0;
+        $defRec = ($rowP && !empty($rowP['idRecompensa'])) ? (int)$rowP['idRecompensa'] : 0;
+        if ($defRec === 0 && $rowP && (int)($rowP['multiRecompensa'] ?? 0) === 1) {
+            $resRP = $mysqli->query("SELECT idRecompensa FROM tblRecompensaProyecto WHERE idProyecto = " . (int)$idProj . " AND Activo = 1 LIMIT 1");
+            $rowRP = $resRP ? $resRP->fetch_assoc() : null;
+            if ($rowRP) $defRec = (int)$rowRP['idRecompensa'];
+        }
+        $projCache[$idProj] = ['esUrlExterna' => $esUrl, 'idRecompensa' => $defRec];
+    }
+    return $projCache[$idProj];
+}
+
+function addEntryCodes($mysqli) {
+    $data = getDecryptedInput();
+    $idProyecto = (int)($data['idProyecto'] ?? 0);
+    $idRecompensa = (int)($data['idRecompensa'] ?? 0);
+    $codes = $data['codes'] ?? [];
+
+    if ($idProyecto <= 0 || empty($codes)) {
+        echo json_encode(['error' => 'Selecciona un proyecto e ingresa al menos un código.']);
+        return;
+    }
+
+    $projCache = [];
+    $defaults = resolveProjectDefaultsForCodes($mysqli, $idProyecto, $projCache);
+    if ($idRecompensa <= 0) {
+        $idRecompensa = $defaults['idRecompensa'];
+    }
+    $esUrlExt = $defaults['esUrlExterna'];
+
+    // Evitar duplicar códigos que ya existan en tblCodigoEntrada para ese proyecto
+    $existing = [];
+    $resEx = $mysqli->query("SELECT CodigoEntrada FROM tblCodigoEntrada WHERE idProyecto = " . $idProyecto);
+    if ($resEx) {
+        while ($rEx = $resEx->fetch_assoc()) {
+            $existing[strtoupper(trim((string)$rEx['CodigoEntrada']))] = true;
+        }
+    }
+
+    $count = 0;
+    $errors = 0;
+    $stmt = safePrepare($mysqli, "INSERT INTO tblCodigoEntrada (CodigoEntrada, idProyecto, idRecompensa, Activo, esUrlExterna) VALUES (?, ?, ?, 1, ?)");
+
+    foreach ($codes as $rawCode) {
+        $code = trim((string)(is_array($rawCode) ? ($rawCode[0] ?? '') : $rawCode));
+        if ($code === '' || in_array(strtolower($code), ['codigo', 'codigoentrada', 'código'], true)) {
+            continue;
+        }
+        $upper = strtoupper($code);
+        if (isset($existing[$upper])) {
+            $errors++;
+            continue;
+        }
+        $stmt->bind_param("siii", $code, $idProyecto, $idRecompensa, $esUrlExt);
+        if ($stmt->execute() && $mysqli->affected_rows > 0) {
+            $existing[$upper] = true;
+            $count++;
+        } else {
+            $errors++;
+        }
+    }
+
+    echo json_encode(['success' => true, 'imported' => $count, 'errors' => $errors]);
 }
 
 function downloadLayout() {
@@ -861,47 +937,97 @@ function uploadCodes($mysqli) {
     }
 
     $type = $_POST['type'] ?? $_GET['type'] ?? 'entrada';
+    $defaultProj = (int)($_POST['idProyecto'] ?? $_GET['idProyecto'] ?? 0);
+    $defaultRec  = (int)($_POST['idRecompensa'] ?? $_GET['idRecompensa'] ?? 0);
+
     $file = $_FILES['file']['tmp_name'];
-    $handle = fopen($file, 'r');
-    
-    // Skip header
-    fgetcsv($handle);
-    
+    $rawContent = @file_get_contents($file);
+    if ($rawContent === false) {
+        echo json_encode(['error' => 'No se pudo leer el archivo CSV']);
+        return;
+    }
+    // Quitar BOM UTF-8 y normalizar saltos de línea (Mac \r, Windows \r\n, Unix \n)
+    $rawContent = preg_replace('/^\xEF\xBB\xBF/', '', $rawContent);
+    $rawContent = str_replace(["\r\n", "\r"], "\n", $rawContent);
+    $lines = explode("\n", $rawContent);
+
     $count = 0;
     $errors = 0;
-    
     $projCache = [];
-    while (($data = fgetcsv($handle)) !== FALSE) {
-        if (count($data) < 2) continue;
-        
-        $code = trim($data[0]);
-        if ($code === '') continue;
-        $idProj = (int)$data[1];
-        $idRec = isset($data[2]) ? (int)$data[2] : 0;
-        
+    $existingByProj = [];
+    $lineIdx = 0;
+
+    foreach ($lines as $line) {
+        $line = trim($line);
+        if ($line === '') continue;
+
+        // Soportar separador coma o punto y coma (Excel en español suele exportar con ';')
+        $delim = (strpos($line, ';') !== false && strpos($line, ',') === false) ? ';' : ',';
+        $data = str_getcsv($line, $delim);
+        $lineIdx++;
+
+        $firstCol = trim((string)($data[0] ?? ''));
+        if ($firstCol === '') continue;
+
+        // Si la primera fila es encabezado ("Codigo", "CodigoEntrada", "CodigoSalida"), saltarla; si es un código real, procesarla!
+        if ($lineIdx === 1 && in_array(strtolower($firstCol), ['codigo', 'código', 'codigoentrada', 'codigosalida', 'code'], true)) {
+            continue;
+        }
+
+        $code = $firstCol;
+        $idProj = (isset($data[1]) && trim((string)$data[1]) !== '' && is_numeric(trim((string)$data[1])))
+                  ? (int)trim((string)$data[1])
+                  : $defaultProj;
+        $idRec  = (isset($data[2]) && trim((string)$data[2]) !== '' && is_numeric(trim((string)$data[2])))
+                  ? (int)trim((string)$data[2])
+                  : $defaultRec;
+
+        if ($idProj <= 0) {
+            $errors++;
+            continue;
+        }
+
+        $defaults = resolveProjectDefaultsForCodes($mysqli, $idProj, $projCache);
+        if ($idRec <= 0) {
+            $idRec = $defaults['idRecompensa'];
+        }
+
         if ($type === 'entrada') {
-            if (!isset($projCache[$idProj])) {
-                $resP = $mysqli->query("SELECT multiRecompensa, urlExterna FROM tblProyecto WHERE idProyecto = " . $idProj);
-                $rowP = $resP ? $resP->fetch_assoc() : null;
-                $projCache[$idProj] = ($rowP && !empty(trim((string)($rowP['urlExterna'] ?? '')))) ? 1 : 0;
+            if (!isset($existingByProj[$idProj])) {
+                $existingByProj[$idProj] = [];
+                $resEx = $mysqli->query("SELECT CodigoEntrada FROM tblCodigoEntrada WHERE idProyecto = " . $idProj);
+                if ($resEx) {
+                    while ($rEx = $resEx->fetch_assoc()) {
+                        $existingByProj[$idProj][strtoupper(trim((string)$rEx['CodigoEntrada']))] = true;
+                    }
+                }
             }
-            $esUrlExt = isset($data[3]) && trim($data[3]) !== '' ? (int)$data[3] : $projCache[$idProj];
-            $stmt = $mysqli->prepare("INSERT IGNORE INTO tblCodigoEntrada (CodigoEntrada, idProyecto, idRecompensa, Activo, esUrlExterna) VALUES (?, ?, ?, 1, ?)");
+            $upper = strtoupper($code);
+            if (isset($existingByProj[$idProj][$upper])) {
+                $errors++;
+                continue;
+            }
+            $esUrlExt = (isset($data[3]) && trim((string)$data[3]) !== '') ? (int)$data[3] : $defaults['esUrlExterna'];
+            $stmt = $mysqli->prepare("INSERT INTO tblCodigoEntrada (CodigoEntrada, idProyecto, idRecompensa, Activo, esUrlExterna) VALUES (?, ?, ?, 1, ?)");
             $stmt->bind_param("siii", $code, $idProj, $idRec, $esUrlExt);
+            if ($stmt->execute() && $mysqli->affected_rows > 0) {
+                $existingByProj[$idProj][$upper] = true;
+                $count++;
+            } else {
+                $errors++;
+            }
         } else {
             $encryptedCode = encryptDB($code);
-            $stmt = $mysqli->prepare("INSERT IGNORE INTO tblCodigoSalida (CodigoSalida, idProyecto, idRecompensa, Activo) VALUES (?, ?, ?, 1)");
+            $stmt = $mysqli->prepare("INSERT INTO tblCodigoSalida (CodigoSalida, idProyecto, idRecompensa, Activo) VALUES (?, ?, ?, 1)");
             $stmt->bind_param("sii", $encryptedCode, $idProj, $idRec);
-        }
-        
-        if ($stmt->execute() && $mysqli->affected_rows > 0) {
-            $count++;
-        } else {
-            $errors++;
+            if ($stmt->execute() && $mysqli->affected_rows > 0) {
+                $count++;
+            } else {
+                $errors++;
+            }
         }
     }
-    
-    fclose($handle);
+
     echo json_encode(['success' => true, 'imported' => $count, 'errors' => $errors]);
 }
 
