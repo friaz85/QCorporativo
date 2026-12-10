@@ -92,11 +92,13 @@ import Swal from 'sweetalert2';
         </div>
         <div class="modal-body" style="padding: 22px;">
           <!-- Custom Premium Tabs -->
-          <div style="display:flex; gap:10px; border-bottom:1px solid var(--gray-200); padding-bottom:12px; margin-bottom:20px;">
+          <div style="display:flex; gap:10px; border-bottom:1px solid var(--gray-200); padding-bottom:12px; margin-bottom:20px; flex-wrap:wrap;">
             <button class="filter-tab" [class.active]="activeTab === 'general'" (click)="activeTab = 'general'">General</button>
-            <button class="filter-tab" [class.active]="activeTab === 'coords'" (click)="activeTab = 'coords'">Coordenadas PDF</button>
-            <button class="filter-tab" [class.active]="activeTab === 'montos'" (click)="activeTab = 'montos'">Montos</button>
-            <button class="filter-tab" [class.active]="activeTab === 'rewards'" (click)="activeTab = 'rewards'" *ngIf="project.multiRecompensa == 1">Asociar Recompensas</button>
+            <button class="filter-tab" [class.active]="activeTab === 'coords'" (click)="activeTab = 'coords'" *ngIf="project.multiRecompensa != 1">Coordenadas PDF</button>
+            <button class="filter-tab" [class.active]="activeTab === 'montos'" (click)="activeTab = 'montos'" *ngIf="project.multiRecompensa != 1">Montos</button>
+            <button class="filter-tab" [class.active]="activeTab === 'rewards'" (click)="activeTab = 'rewards'" *ngIf="project.multiRecompensa == 1">
+              🎁 Configurar Recompensas y PDFs ({{ associatedRewards.length }})
+            </button>
           </div>
 
           <!-- TAB: GENERAL -->
@@ -174,6 +176,15 @@ import Swal from 'sweetalert2';
                 <label class="form-label" style="font-size:11.5px;">URL Externa</label>
                 <input type="text" class="form-control" [(ngModel)]="project.urlExterna" placeholder="https://qrewards.com.mx/corporativo/?t=" />
               </div>
+            </div>
+
+            <div *ngIf="project.multiRecompensa == 1" style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:10px; padding:12px 14px; margin-top:12px; display:flex; align-items:center; justify-content:space-between; gap:12px;">
+              <span style="font-size:12px; color:#1e40af; line-height:1.4;">
+                💡 <strong>Proyecto Multirecompensa:</strong> cada recompensa lleva su propia plantilla PDF, coordenadas, QR o monto en la pestaña de recompensas.
+              </span>
+              <button type="button" class="btn btn-primary btn-sm" style="white-space:nowrap;" (click)="activeTab = 'rewards'">
+                Configurar Recompensas y PDFs →
+              </button>
             </div>
           </div>
 
@@ -832,7 +843,9 @@ export class ProjectsComponent implements OnInit {
   }
 
   onTypeChange() {
-    if (this.project.multiRecompensa != 1 && this.activeTab === 'rewards') {
+    if (this.project.multiRecompensa == 1 && (this.activeTab === 'coords' || this.activeTab === 'montos')) {
+      this.activeTab = 'rewards';
+    } else if (this.project.multiRecompensa != 1 && this.activeTab === 'rewards') {
       this.activeTab = 'general';
     }
     this.filterAvailableRewards();

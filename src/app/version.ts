@@ -1,1 +1,1 @@
-export const BUILD_VERSION = '2026.12.09-2008';
+export const BUILD_VERSION = '2026.12.09-2026';
