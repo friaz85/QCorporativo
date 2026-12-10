@@ -5,8 +5,84 @@
 </div>
 
 <div class="main-container">
+    <!-- Token Mode Card (WhatsApp Multirecompensa / urlExterna con estilo Premium Corporativo) -->
+    <div class="premium-card" @fadeInUp *ngIf="tokenMode && !showSuccessSection">
+        <div class="form-header">
+            <img src="assets/logo.webp" alt="CQ Logo" style="max-height: 80px; margin-bottom: 0.5rem;">
+            <h1 class="gradient-text" *ngIf="!tokenError && availableRewards.length > 0">¡SELECCIONA TU RECOMPENSA!</h1>
+            <h1 class="gradient-text" *ngIf="!tokenError && availableRewards.length === 0 && !tokenLoading">¡RECARGA TU TIEMPO AIRE!</h1>
+            <h1 class="gradient-text" *ngIf="tokenError">¡LO SENTIMOS!</h1>
+        </div>
+
+        <div *ngIf="tokenLoading" class="text-center py-5">
+            <i class="pi pi-spin pi-spinner" style="font-size: 2.2rem; color: #e31b23;"></i>
+            <p class="text-secondary mt-3">Verificando tu enlace de recompensa...</p>
+        </div>
+
+        <div *ngIf="!tokenLoading && tokenError" class="text-center py-3">
+            <p class="text-secondary mb-1" style="font-size: 1.05rem; line-height: 1.6;">
+                El cupón digital <strong>YA HA SIDO DESCARGADO</strong> previamente por lo que
+            </p>
+            <p class="mb-3" style="font-size: 1.1rem; font-weight: 700; color: #0f172a;">
+                ESTE LINK HA QUEDADO DESACTIVADO
+            </p>
+            <p class="text-sm text-secondary mb-2" style="line-height: 1.6;">
+                Si no guardaste tu Cupón te pedimos enviar un correo a
+                <a href="mailto:ayuda@qrewards.com.mx" style="font-weight: 700;">ayuda&#64;qrewards.com.mx</a>
+                y en un periodo de 24 a 48hrs hábiles te enviaremos nuevamente tu cupón.
+            </p>
+            <p class="text-sm" style="font-weight: 600; color: #0f172a; margin-top: 0.75rem;">
+                IMPORTANTE: Enviar el número de celular desde el cual realizaste tu registro.
+            </p>
+        </div>
+
+        <div *ngIf="!tokenLoading && !tokenError && showTelephonyModal && availableRewards.length === 0" class="text-center py-3">
+            <p class="text-secondary text-sm mb-3">
+                Tu enlace de recarga de Tiempo Aire fue validado. Completa los datos de tu línea telefónica para recibir tu saldo.
+            </p>
+            <button pButton type="button" label="INGRESAR DATOS DE RECARGA" icon="pi pi-mobile"
+                    class="w-full p-button-raised p-button-danger"
+                    (click)="showTelephonyModal = true"></button>
+        </div>
+
+        <div *ngIf="!tokenLoading && !tokenError && !showTelephonyModal && availableRewards.length === 0" class="text-center py-3">
+            <p class="text-secondary text-sm mb-3">
+                Haz clic en el botón de abajo para ingresar los datos de tu línea telefónica.
+            </p>
+            <button pButton type="button" label="INGRESAR DATOS DE RECARGA" icon="pi pi-mobile"
+                    class="w-full p-button-raised p-button-danger"
+                    (click)="showTelephonyModal = true"></button>
+        </div>
+
+        <div *ngIf="!tokenLoading && !tokenError && availableRewards.length > 0">
+            <p class="text-secondary text-center text-sm mb-4" style="line-height: 1.6;">
+                Después de seleccionar <strong>presiona el botón</strong> para obtener tu recompensa.
+            </p>
+
+            <div class="form-group" style="margin-bottom: 1.25rem;">
+                <label class="form-label">Opciones Disponibles</label>
+                <p-dropdown [options]="availableRewards" [(ngModel)]="selectedReward"
+                            optionLabel="Recompensa" placeholder="Selecciona tu recompensa..."
+                            styleClass="w-full" appendTo="body"></p-dropdown>
+            </div>
+
+            <div *ngIf="selectedReward" class="text-center mb-3" style="background: rgba(255,255,255,0.65); border-radius: 10px; padding: 12px 16px; border: 1px solid rgba(0,0,0,0.06);">
+                <p class="text-sm text-secondary" style="margin: 0; line-height: 1.5;">
+                    Al canjear tu recompensa <strong>deberás guardarla, anotarla o tomar captura de pantalla</strong>, ya que no podrás volver a canjearla.
+                </p>
+            </div>
+
+            <button pButton type="button"
+                    [label]="selectedReward?.TA == 1 ? 'CONTINUAR RECARGA' : 'DESCARGAR CUPÓN'"
+                    [icon]="selectedReward?.TA == 1 ? 'pi pi-mobile' : 'pi pi-download'"
+                    [loading]="loadingModal" class="w-full p-button-raised p-button-danger mt-2"
+                    [disabled]="!selectedReward || tokenRedeemedButtonClicked"
+                    (click)="descargarTokenReward()"></button>
+        </div>
+    </div>
+
     <!-- Registration Card -->
-    <div class="premium-card" @fadeInUp *ngIf="!showSuccessSection">
+    <div class="premium-card" @fadeInUp *ngIf="!tokenMode && !showSuccessSection">
         <div class="form-header">
             <img src="assets/logo.webp" alt="CQ Logo" style="max-height: 80px; margin-bottom: 0;">
             <h1 class="gradient-text">¡FELICIDADES, YA GANASTE!</h1>
@@ -67,7 +143,7 @@
         <button pButton icon="pi pi-download" label="DESCARGAR CUPÓN" 
                 class="p-button-lg p-button-success w-full" (click)="downloadPdf()"></button>
         
-        <button pButton label="VOLVER AL INICIO" 
+        <button pButton *ngIf="!tokenMode" label="VOLVER AL INICIO" 
                 class="p-button-text mt-3" (click)="showSuccessSection = false; model.code = ''"></button>
     </div>
 </div>

@@ -835,10 +835,13 @@ textarea.form-control { resize: vertical; min-height: 100px; }
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  z-index: 9999;
+  z-index: 900;
   padding: 20px;
   backdrop-filter: blur(2px);
   overflow-y: auto;
+}
+.swal2-container {
+  z-index: 20000 !important;
 }
 .modal-overlay.hidden { display: none; }
 .modal {

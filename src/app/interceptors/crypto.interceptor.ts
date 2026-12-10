@@ -39,8 +39,15 @@ export const cryptoInterceptor: HttpInterceptorFn = (req: HttpRequest<unknown>, 
     return next(req);
   }
 
-  // Evitar encriptación/desencriptación para streaming de binarios
-  if (req.url.includes('action=get_pdf') || req.url.includes('action=download_layout')) {
+  // Evitar encriptación/desencriptación para streaming de binarios o cargas multipart (FormData)
+  if (
+    req.url.includes('action=get_pdf') ||
+    req.url.includes('action=download_coupon') ||
+    req.url.includes('action=download_layout') ||
+    req.url.includes('action=upload_pdf') ||
+    req.url.includes('action=upload_codes') ||
+    req.body instanceof FormData
+  ) {
     return next(req);
   }
 

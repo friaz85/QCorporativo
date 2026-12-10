@@ -34,6 +34,12 @@ import { RippleModule } from 'primeng/ripple';
               </a>
             </li>
             <li [routerLinkActive]="'active'">
+              <a routerLink="/admin/clients" pRipple>
+                <i class="pi pi-building"></i>
+                <span>Clientes</span>
+              </a>
+            </li>
+            <li [routerLinkActive]="'active'">
               <a routerLink="/admin/rewards" pRipple>
                 <i class="pi pi-gift"></i>
                 <span>Recompensas</span>
@@ -181,6 +187,7 @@ export class LayoutComponent {
     const url = this.router.url;
     if (url.includes('dashboard')) return 'Dashboard';
     if (url.includes('projects')) return 'Gestión de Proyectos';
+    if (url.includes('clients')) return 'Gestión de Clientes';
     if (url.includes('rewards')) return 'Gestión de Recompensas';
     if (url.includes('codes')) return 'Gestión de Códigos';
     if (url.includes('users')) return 'Gestión de Usuarios';

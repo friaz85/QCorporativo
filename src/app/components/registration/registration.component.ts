@@ -1,6 +1,7 @@
 import { Component, OnInit } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { ActivatedRoute } from '@angular/router';
 import { trigger, transition, style, animate, query, stagger } from '@angular/animations';
 import { InputTextModule } from 'primeng/inputtext';
 import { ButtonModule } from 'primeng/button';
@@ -65,6 +66,13 @@ export class RegistrationComponent implements OnInit {
   showMultiRewardModal = false;
   showSuccessSection = false;
 
+  tokenMode = false;
+  tokenValue = '';
+  tokenLoading = false;
+  tokenError = '';
+  selectedTokenRewardId: string = '';
+  tokenRedeemedButtonClicked = false;
+
   telefoniaOptions: any[] = [];
   availableRewards: any[] = [];
   selectedReward: any = null;
@@ -72,10 +80,42 @@ export class RegistrationComponent implements OnInit {
   pdfUrl: string = '';
   idRegistro: number | null = null;
 
-  constructor(private dataService: DataService) {}
+  constructor(private dataService: DataService, private route: ActivatedRoute) {}
 
   ngOnInit(): void {
     this.loadTelefonia();
+    const urlParams = new URLSearchParams(window.location.search);
+    const hashQuery = window.location.hash.includes('?') ? new URLSearchParams(window.location.hash.split('?')[1]) : null;
+    const hasTokenQuery = urlParams.has('t') || (hashQuery ? hashQuery.has('t') : false) || this.route.snapshot.queryParamMap.has('t');
+    const initialToken = this.route.snapshot.queryParamMap.get('t') || urlParams.get('t') || (hashQuery ? hashQuery.get('t') : null);
+    if (hasTokenQuery) {
+      this.tokenMode = true;
+      if (initialToken && initialToken.trim() !== '') {
+        this.tokenValue = initialToken.trim();
+        this.loadTokenSession(this.tokenValue);
+      } else {
+        this.tokenError = 'La URL no es válida.';
+      }
+    }
+  }
+
+  loadTokenSession(token: string) {
+    this.tokenLoading = true;
+    this.tokenError = '';
+    this.dataService.validateToken(token).subscribe({
+      next: (res) => {
+        this.tokenLoading = false;
+        if (res.error) {
+          this.tokenError = res.error;
+        } else {
+          this.handleResponse(res);
+        }
+      },
+      error: () => {
+        this.tokenLoading = false;
+        this.tokenError = 'Hubo un problema al verificar tu enlace. Por favor intenta nuevamente.';
+      }
+    });
   }
 
   onCaptchaResolved(token: string | null) {
@@ -102,7 +142,7 @@ export class RegistrationComponent implements OnInit {
     }
 
     this.loading = true;
-    this.dataService.validateCode(this.model.email, this.model.code).subscribe({
+    this.dataService.validateCode(this.model.email, this.model.code, this.model.captcha).subscribe({
       next: (res) => {
         this.loading = false;
         if (res.error) {
@@ -152,7 +192,9 @@ export class RegistrationComponent implements OnInit {
 
       case 'MULTI_REWARD':
         this.availableRewards = res.rewards;
-        this.showMultiRewardModal = true;
+        if (!this.tokenMode) {
+          this.showMultiRewardModal = true;
+        }
         break;
 
       case 'REQUIRE_TELEPHONY':
@@ -173,19 +215,107 @@ export class RegistrationComponent implements OnInit {
     }
   }
 
-  confirmRewardSelection() {
-    if (!this.selectedReward) return;
-    
+  onTokenRewardSelectChange() {
+    const found = this.availableRewards.find(r => String(r.idRecompensa) === String(this.selectedTokenRewardId));
+    this.selectedReward = found || null;
+  }
+
+  descargarTokenReward() {
+    if (!this.selectedReward || this.loadingModal) return;
     this.loadingModal = true;
-    const data = {
-      email: this.model.email,
-      code: this.model.code,
+    this.tokenRedeemedButtonClicked = true;
+
+    const data: any = {
+      token: this.tokenValue,
       idRecompensa: this.selectedReward.idRecompensa
     };
 
     this.dataService.selectReward(data).subscribe({
       next: (res) => {
         this.loadingModal = false;
+        if (res.error) {
+          this.tokenRedeemedButtonClicked = false;
+          Swal.fire({
+            title: '¡Lo Sentimos!',
+            text: res.error,
+            icon: 'warning',
+            confirmButtonText: 'Aceptar',
+            confirmButtonColor: '#ED342E',
+            allowOutsideClick: false
+          });
+          return;
+        }
+
+        if (res.status === 'REQUIRE_TELEPHONY') {
+          this.tokenRedeemedButtonClicked = false;
+          this.validationData = res;
+          this.showTelephonyModal = true;
+          return;
+        }
+
+        if (res.pdfUrl) {
+          const link = document.createElement('a');
+          link.style.display = 'none';
+          document.body.appendChild(link);
+          link.setAttribute('download', 'Cupon.pdf');
+          link.href = res.pdfUrl;
+          link.click();
+          setTimeout(() => link.remove(), 500);
+        }
+
+        Swal.fire({
+          allowOutsideClick: false,
+          title: '¡Felicidades!',
+          text: 'Tu recompensa está lista.',
+          icon: 'success',
+          confirmButtonText: 'Aceptar',
+          confirmButtonColor: '#ED342E'
+        }).then((result) => {
+          if (result.isConfirmed) {
+            window.location.reload();
+          }
+        });
+      },
+      error: () => {
+        this.loadingModal = false;
+        this.tokenRedeemedButtonClicked = false;
+        Swal.fire({
+          title: 'Error',
+          text: 'No se pudo procesar la selección.',
+          icon: 'error',
+          confirmButtonColor: '#ED342E',
+          allowOutsideClick: false
+        });
+      }
+    });
+  }
+
+  confirmRewardSelection() {
+    if (!this.selectedReward) return;
+    
+    this.loadingModal = true;
+    const data: any = {
+      email: this.model.email,
+      code: this.model.code,
+      idRecompensa: this.selectedReward.idRecompensa
+    };
+    if (this.tokenMode && this.tokenValue) {
+      data.token = this.tokenValue;
+    }
+
+    this.dataService.selectReward(data).subscribe({
+      next: (res) => {
+        this.loadingModal = false;
+        if (res.error) {
+          Swal.fire({
+            title: 'Aviso',
+            text: res.error,
+            icon: 'warning',
+            confirmButtonColor: '#e31b23',
+            allowOutsideClick: false
+          });
+          return;
+        }
         this.showMultiRewardModal = false;
         this.handleResponse(res);
       },
@@ -204,13 +334,16 @@ export class RegistrationComponent implements OnInit {
 
   confirmTelephony() {
     this.loadingModal = true;
-    const data = {
+    const data: any = {
       ...this.telephonyModel,
       email: this.model.email,
       code: this.model.code,
       idProyecto: this.validationData.idProyecto,
       idRecompensa: this.validationData.idRecompensa
     };
+    if (this.tokenMode && this.tokenValue) {
+      data.token = this.tokenValue;
+    }
 
     this.dataService.processRecharge(data).subscribe({
       next: (res) => {

@@ -2,6 +2,7 @@ import { Component, OnInit, ViewChild, ElementRef } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
+import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import Swal from 'sweetalert2';
 
 @Component({
@@ -115,8 +116,25 @@ import Swal from 'sweetalert2';
                 </select>
               </div>
               <div class="form-group" style="display:flex; align-items:center; gap:8px; padding-top:24px;">
-                <input type="checkbox" id="pact" [(ngModel)]="project.Activo" [checked]="project.Activo == 1" (change)="project.Activo = project.Activo == 1 ? 0 : 1" />
+                <input type="checkbox" id="pact" [checked]="project.Activo == 1" (change)="project.Activo = $any($event.target).checked ? 1 : 0" />
                 <label for="pact" style="font-weight:600; cursor:pointer;">Proyecto Activo</label>
+              </div>
+            </div>
+
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+              <div class="form-group">
+                <label class="form-label">Cliente</label>
+                <select class="form-control" [(ngModel)]="project.idCliente">
+                  <option [ngValue]="null">— Sin cliente —</option>
+                  <option *ngFor="let c of allClients" [value]="c.idCliente">{{ c.Cliente }}</option>
+                </select>
+              </div>
+              <div class="form-group" *ngIf="project.multiRecompensa != 1">
+                <label class="form-label">Recompensa Principal</label>
+                <select class="form-control" [(ngModel)]="project.idRecompensa">
+                  <option [ngValue]="null">— Seleccionar recompensa —</option>
+                  <option *ngFor="let r of allRewards" [value]="r.idRecompensa">{{ r.Nombre }}</option>
+                </select>
               </div>
             </div>
 
@@ -141,13 +159,35 @@ import Swal from 'sweetalert2';
                 <input type="number" class="form-control" [(ngModel)]="project.numeroCodigos" min="1" max="4" />
               </div>
             </div>
+
+            <div style="background:#f8fafc; border:1px solid var(--gray-200); border-radius:10px; padding:12px 14px; margin-top:4px;">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <input type="checkbox" id="useWaUrl" [checked]="useExternalUrl" (change)="toggleExternalUrl($any($event.target).checked)" />
+                <label for="useWaUrl" style="font-weight:600; cursor:pointer; margin:0; font-size:13px;">
+                  📲 Canje vía WhatsApp con Link Externo (<code>urlExterna</code>)
+                </label>
+              </div>
+              <small style="display:block; color:var(--gray-500); font-size:11px; margin-top:4px;">
+                Actívalo solo cuando el proyecto se valide por WhatsApp y deba enviar un enlace web (Multirecompensa o Recarga TA). Déjalo desactivado para proyectos solo Web o de PDF directo en WhatsApp.
+              </small>
+              <div class="form-group" *ngIf="useExternalUrl" style="margin-top:10px; margin-bottom:0;">
+                <label class="form-label" style="font-size:11.5px;">URL Externa</label>
+                <input type="text" class="form-control" [(ngModel)]="project.urlExterna" placeholder="https://qrewards.com.mx/corporativo/?t=" />
+              </div>
+            </div>
           </div>
 
           <!-- TAB: COORDENADAS PDF -->
           <div *ngIf="activeTab === 'coords'">
             <div style="display:grid; grid-template-columns:2fr 1fr; gap:12px;">
               <div class="form-group">
-                <label class="form-label">Plantilla PDF (.pdf)</label>
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                  <label class="form-label" style="margin:0;">Plantilla PDF (.pdf)</label>
+                  <label class="btn btn-secondary btn-sm" style="cursor:pointer; margin:0; padding:3px 10px; font-size:11.5px;">
+                    {{ uploadingPdf ? '⏳ Subiendo...' : '📤 Subir nuevo PDF' }}
+                    <input type="file" accept=".pdf,application/pdf" style="display:none;" [disabled]="uploadingPdf" (change)="onPdfFileUpload($event, project)" />
+                  </label>
+                </div>
                 <select class="form-control" [(ngModel)]="project.nombrePdf">
                   <option value="">— Seleccionar plantilla —</option>
                   <option *ngFor="let pdf of availablePdfs" [value]="pdf">{{ pdf }}</option>
@@ -194,9 +234,14 @@ import Swal from 'sweetalert2';
             </div>
 
             <div style="border:1px solid var(--gray-200); border-radius:10px; padding:16px; margin-bottom:16px;">
-              <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--gray-200); padding-bottom:8px; margin-bottom:12px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--gray-200); padding-bottom:8px; margin-bottom:12px; gap:8px; flex-wrap:wrap;">
                 <h4 style="margin:0;">Coordenadas de Códigos (Ejes)</h4>
-                <button class="btn btn-secondary btn-sm" (click)="openVisualEditor()">Diseñador Visual de PDF</button>
+                <div style="display:flex; gap:8px;">
+                  <button class="btn btn-secondary btn-sm" [disabled]="testingPdf" (click)="testPdfPrint(project)" title="Genera el PDF real con FPDF usando estas coordenadas sin quemar inventario">
+                    {{ testingPdf ? '⏳ Generando...' : '🖨️ Probar Impresión PDF' }}
+                  </button>
+                  <button class="btn btn-secondary btn-sm" (click)="openVisualEditor()">📍 Diseñador Visual de PDF</button>
+                </div>
               </div>
 
               <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:8px;">
@@ -253,12 +298,12 @@ import Swal from 'sweetalert2';
                 <input type="text" class="form-control" [(ngModel)]="project.MontoRecarga" placeholder="100.00" />
               </div>
               <div class="form-group" style="display:flex; align-items:center; gap:8px; padding-top:24px;">
-                <input type="checkbox" id="mva" [(ngModel)]="project.montoVariable" [checked]="project.montoVariable == '1'" (change)="project.montoVariable = project.montoVariable == '1' ? '0' : '1'" />
+                <input type="checkbox" id="mva" [checked]="project.montoVariable == 1" (change)="project.montoVariable = $any($event.target).checked ? '1' : '0'" />
                 <label for="mva" style="font-weight:600; cursor:pointer;">Imprimir Monto en PDF</label>
               </div>
             </div>
 
-            <div style="border:1px solid var(--gray-200); border-radius:10px; padding:16px;" *ngIf="project.montoVariable == '1'">
+            <div style="border:1px solid var(--gray-200); border-radius:10px; padding:16px;" *ngIf="project.montoVariable == 1">
               <h4 style="margin:0; border-bottom:1px solid var(--gray-200); padding-bottom:8px; margin-bottom:12px;">Configuración del Monto Impreso</h4>
               <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px;">
                 <div class="form-group" style="margin:0;">
@@ -300,16 +345,26 @@ import Swal from 'sweetalert2';
             <h4 style="margin-bottom:12px;">Configuración por Recompensa Asociada</h4>
             <div style="display:flex; flex-direction:column; gap:14px; max-height:22rem; overflow-y:auto; padding-right:6px;">
               <div *ngFor="let rel of associatedRewards; let i = index" style="border:1px solid var(--gray-200); border-radius:10px; padding:16px; background:white; position:relative; box-shadow:var(--shadow);">
-                <button style="position:absolute; top:12px; right:12px; background:none; border:none; color:var(--danger); cursor:pointer; font-size:16px;" (click)="removeRewardRelation(i)">✕</button>
-
-                <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--gray-200); padding-bottom:8px; margin-bottom:12px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--gray-200); padding-bottom:8px; margin-bottom:12px; gap:8px; flex-wrap:wrap;">
                   <h4 style="margin:0; color:var(--3m-red);">{{ rel.Nombre }}</h4>
-                  <button class="btn btn-secondary btn-sm" (click)="openVisualEditor(rel, i)">Diseño Visual de PDF</button>
+                  <div style="display:flex; align-items:center; gap:8px;">
+                    <button class="btn btn-secondary btn-sm" [disabled]="testingPdf" (click)="testPdfPrint(rel)" title="Genera el PDF real con FPDF usando estas coordenadas sin quemar inventario">
+                      {{ testingPdf ? '⏳ Generando...' : '🖨️ Probar Impresión' }}
+                    </button>
+                    <button class="btn btn-secondary btn-sm" (click)="openVisualEditor(rel, i)">📍 Diseño Visual de PDF</button>
+                    <button class="btn btn-danger btn-sm" style="padding:4px 8px;" title="Quitar recompensa" (click)="removeRewardRelation(i)">✕</button>
+                  </div>
                 </div>
 
                 <div style="display:grid; grid-template-columns:2fr 1fr 1fr; gap:12px; margin-bottom:12px;">
                   <div class="form-group" style="margin:0;">
-                    <label class="form-label" style="font-size:11px;">Plantilla PDF</label>
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                      <label class="form-label" style="font-size:11px; margin:0;">Plantilla PDF</label>
+                      <label class="btn btn-secondary btn-sm" style="cursor:pointer; margin:0; padding:2px 8px; font-size:11px;">
+                        {{ uploadingPdf ? '⏳ Subiendo...' : '📤 Subir PDF' }}
+                        <input type="file" accept=".pdf,application/pdf" style="display:none;" [disabled]="uploadingPdf" (change)="onPdfFileUpload($event, rel)" />
+                      </label>
+                    </div>
                     <select class="form-control" [(ngModel)]="rel.nombrePdf">
                       <option value="">— Seleccionar —</option>
                       <option *ngFor="let pdf of availablePdfs" [value]="pdf">{{ pdf }}</option>
@@ -340,7 +395,12 @@ import Swal from 'sweetalert2';
                 </div>
 
                 <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:12px; margin-bottom:12px;">
+                  <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:11px;">Tamaño Fuente (pt)</label><input type="number" class="form-control" [(ngModel)]="rel.fuenteTexto" placeholder="12" /></div>
+                  <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:11px;">Color Texto (Hex)</label><input type="text" class="form-control" [(ngModel)]="rel.colorTexto" placeholder="#000000" /></div>
                   <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:11px;">Monto Recarga</label><input type="text" class="form-control" [(ngModel)]="rel.MontoRecarga" /></div>
+                </div>
+
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-bottom:12px;" *ngIf="rel.montoVariable == 1">
                   <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:11px;">Eje X Monto</label><input type="number" class="form-control" [(ngModel)]="rel.ejeXMonto" /></div>
                   <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:11px;">Eje Y Monto</label><input type="number" class="form-control" [(ngModel)]="rel.ejeYMonto" /></div>
                 </div>
@@ -368,7 +428,7 @@ import Swal from 'sweetalert2';
                 </div>
 
                 <div style="display:flex; align-items:center; gap:8px;">
-                  <input type="checkbox" id="mva-{{i}}" [(ngModel)]="rel.montoVariable" [checked]="rel.montoVariable == 1" (change)="rel.montoVariable = rel.montoVariable == 1 ? 0 : 1" />
+                  <input type="checkbox" id="mva-{{i}}" [checked]="rel.montoVariable == 1" (change)="rel.montoVariable = $any($event.target).checked ? 1 : 0" />
                   <label for="mva-{{i}}" style="font-weight:600; cursor:pointer;">Imprimir Monto</label>
                 </div>
               </div>
@@ -442,40 +502,40 @@ import Swal from 'sweetalert2';
                 </div>
               </div>
               <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
-                <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:10px;">X Texto (mm)</label><input type="number" class="form-control" [(ngModel)]="visualTarget.ejeX" (change)="syncVisualBoxes()" /></div>
-                <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:10px;">Y Texto (mm)</label><input type="number" class="form-control" [(ngModel)]="visualTarget.ejeY" (change)="syncVisualBoxes()" /></div>
+                <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:10px;">X Texto (mm)</label><input type="number" class="form-control" [(ngModel)]="visualTarget.ejeX" (ngModelChange)="syncVisualBoxes()" /></div>
+                <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:10px;">Y Texto (mm)</label><input type="number" class="form-control" [(ngModel)]="visualTarget.ejeY" (ngModelChange)="syncVisualBoxes()" /></div>
               </div>
             </div>
 
             <div style="border:1px solid var(--gray-200); border-radius:8px; padding:12px; margin-bottom:12px;" *ngIf="showBox2()">
               <span style="font-weight:700; color:var(--3m-red); font-size:11.5px; display:block; margin-bottom:8px;">Código 2</span>
               <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
-                <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:10px;">X2 (mm)</label><input type="number" class="form-control" [(ngModel)]="visualTarget.ejeX2" (change)="syncVisualBoxes()" /></div>
-                <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:10px;">Y2 (mm)</label><input type="number" class="form-control" [(ngModel)]="visualTarget.ejeY2" (change)="syncVisualBoxes()" /></div>
+                <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:10px;">X2 (mm)</label><input type="number" class="form-control" [(ngModel)]="visualTarget.ejeX2" (ngModelChange)="syncVisualBoxes()" /></div>
+                <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:10px;">Y2 (mm)</label><input type="number" class="form-control" [(ngModel)]="visualTarget.ejeY2" (ngModelChange)="syncVisualBoxes()" /></div>
               </div>
             </div>
 
             <div style="border:1px solid var(--gray-200); border-radius:8px; padding:12px; margin-bottom:12px;" *ngIf="showBox3()">
               <span style="font-weight:700; color:var(--3m-red); font-size:11.5px; display:block; margin-bottom:8px;">Código 3</span>
               <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
-                <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:10px;">X3 (mm)</label><input type="number" class="form-control" [(ngModel)]="visualTarget.ejeX3" (change)="syncVisualBoxes()" /></div>
-                <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:10px;">Y3 (mm)</label><input type="number" class="form-control" [(ngModel)]="visualTarget.ejeY3" (change)="syncVisualBoxes()" /></div>
+                <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:10px;">X3 (mm)</label><input type="number" class="form-control" [(ngModel)]="visualTarget.ejeX3" (ngModelChange)="syncVisualBoxes()" /></div>
+                <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:10px;">Y3 (mm)</label><input type="number" class="form-control" [(ngModel)]="visualTarget.ejeY3" (ngModelChange)="syncVisualBoxes()" /></div>
               </div>
             </div>
 
             <div style="border:1px solid var(--gray-200); border-radius:8px; padding:12px; margin-bottom:12px;" *ngIf="showBox4()">
               <span style="font-weight:700; color:var(--3m-red); font-size:11.5px; display:block; margin-bottom:8px;">Código 4</span>
               <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
-                <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:10px;">X4 (mm)</label><input type="number" class="form-control" [(ngModel)]="visualTarget.ejeX4" (change)="syncVisualBoxes()" /></div>
-                <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:10px;">Y4 (mm)</label><input type="number" class="form-control" [(ngModel)]="visualTarget.ejeY4" (change)="syncVisualBoxes()" /></div>
+                <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:10px;">X4 (mm)</label><input type="number" class="form-control" [(ngModel)]="visualTarget.ejeX4" (ngModelChange)="syncVisualBoxes()" /></div>
+                <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:10px;">Y4 (mm)</label><input type="number" class="form-control" [(ngModel)]="visualTarget.ejeY4" (ngModelChange)="syncVisualBoxes()" /></div>
               </div>
             </div>
 
             <div style="border:1px solid var(--gray-200); border-radius:8px; padding:12px;" *ngIf="showMontoBox()">
               <span style="font-weight:700; color:var(--info); font-size:11.5px; display:block; margin-bottom:8px;">Monto Variable</span>
               <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
-                <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:10px;">X (mm)</label><input type="number" class="form-control" [(ngModel)]="visualTarget.ejeXMonto" (change)="syncVisualBoxes()" /></div>
-                <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:10px;">Y (mm)</label><input type="number" class="form-control" [(ngModel)]="visualTarget.ejeYMonto" (change)="syncVisualBoxes()" /></div>
+                <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:10px;">X (mm)</label><input type="number" class="form-control" [(ngModel)]="visualTarget.ejeXMonto" (ngModelChange)="syncVisualBoxes()" /></div>
+                <div class="form-group" style="margin:0;"><label class="form-label" style="font-size:10px;">Y (mm)</label><input type="number" class="form-control" [(ngModel)]="visualTarget.ejeYMonto" (ngModelChange)="syncVisualBoxes()" /></div>
               </div>
             </div>
           </div>
@@ -518,9 +578,38 @@ import Swal from 'sweetalert2';
           </div>
         </div>
 
+        <div class="modal-footer" style="justify-content:space-between;">
+          <button class="btn btn-secondary" [disabled]="testingPdf" (click)="testVisualPdfPrint()" title="Genera el PDF real con FPDF para comprobar las coordenadas actuales antes de guardar">
+            {{ testingPdf ? '⏳ Generando prueba...' : '🖨️ Probar Impresión Real (PDF)' }}
+          </button>
+          <div style="display:flex; gap:10px;">
+            <button class="btn btn-secondary" (click)="visualEditorDialog = false">Cancelar</button>
+            <button class="btn btn-primary" (click)="applyVisualCoordinates()">Aplicar Coordenadas</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ══ REAL FPDF TEST PREVIEW MODAL ══ -->
+    <div class="modal-overlay" *ngIf="testPreviewDialog" style="z-index:1100;" (click)="closeTestPreview()">
+      <div class="modal" style="width:min(960px, 96vw); height:90vh; display:grid; grid-template-rows: auto 1fr auto;" (click)="$event.stopPropagation()">
+        <div class="modal-header">
+          <span class="modal-title">🖨️ Vista Previa Real de Impresión PDF ({{ testPreviewPages }} {{ testPreviewPages === 1 ? 'página' : 'páginas' }})</span>
+          <button class="modal-close" (click)="closeTestPreview()">
+            <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+            </svg>
+          </button>
+        </div>
+        <div style="background:#334155; overflow:hidden; display:flex; flex-direction:column;">
+          <div style="background:#fef9c3; color:#854d0e; font-size:12px; padding:8px 16px; border-bottom:1px solid #fde047; font-weight:500;">
+            ✅ Este PDF fue generado con el motor FPDF real usando tus coordenadas actuales y códigos de muestra (no consume stock). Verifica aquí posición, tamaño de fuente y que no salte de página.
+          </div>
+          <iframe *ngIf="testPreviewSafeUrl" [src]="testPreviewSafeUrl" style="width:100%; flex:1; border:none; background:#475569;"></iframe>
+        </div>
         <div class="modal-footer">
-          <button class="btn btn-secondary" (click)="visualEditorDialog = false">Cancelar</button>
-          <button class="btn btn-primary" (click)="applyVisualCoordinates()">Aplicar Coordenadas</button>
+          <button class="btn btn-secondary" (click)="downloadTestPreviewPdf()">⬇️ Descargar PDF de Prueba</button>
+          <button class="btn btn-primary" (click)="closeTestPreview()">Cerrar Vista Previa</button>
         </div>
       </div>
     </div>
@@ -582,8 +671,8 @@ import Swal from 'sweetalert2';
       background: rgba(30,30,46,.08);
       cursor: move;
       box-sizing: border-box;
-      min-width: 40px;
-      min-height: 20px;
+      min-width: 20px;
+      min-height: 8px;
     }
     .zone-resize {
       position: absolute;
@@ -632,21 +721,38 @@ export class ProjectsComponent implements OnInit {
   projects: any[] = [];
   filteredProjects: any[] = [];
   project: any = {};
+  allClients: any[] = [];
   allRewards: any[] = [];
   availableRewardsOptions: any[] = [];
   associatedRewards: any[] = [];
   selectedRewardToAdd: any = null;
   projectDialog: boolean = false;
+  useExternalUrl: boolean = false;
   activeTab: string = 'general';
   searchQuery: string = '';
   availablePdfs: string[] = [];
+  uploadingPdf: boolean = false;
+  testingPdf: boolean = false;
+  testPreviewDialog: boolean = false;
+  testPreviewBlobUrl: string = '';
+  testPreviewSafeUrl: SafeResourceUrl | null = null;
+  testPreviewFileName: string = 'Prueba_Cupon.pdf';
+  testPreviewPages: number = 1;
 
-  constructor(private http: HttpClient) {}
+  constructor(private http: HttpClient, private sanitizer: DomSanitizer) {}
 
   ngOnInit() {
     this.loadProjects();
+    this.loadClients();
     this.loadRewards();
     this.loadPdfs();
+  }
+
+  loadClients() {
+    this.http.get<any[]>('backend/admin_api.php?action=get_clients').subscribe({
+      next: data => { this.allClients = Array.isArray(data) ? data : []; },
+      error: () => { this.allClients = []; }
+    });
   }
 
   loadProjects() {
@@ -670,6 +776,45 @@ export class ProjectsComponent implements OnInit {
     });
   }
 
+  onPdfFileUpload(event: Event, targetObj: any) {
+    const input = event.target as HTMLInputElement;
+    if (!input.files || !input.files.length) return;
+    const file = input.files[0];
+
+    if (!file.name.toLowerCase().endsWith('.pdf')) {
+      Swal.fire('Archivo inválido', 'Por favor selecciona un archivo con extensión .pdf', 'warning');
+      input.value = '';
+      return;
+    }
+
+    this.uploadingPdf = true;
+    const formData = new FormData();
+    formData.append('file', file);
+
+    this.http.post<any>('backend/admin_api.php?action=upload_pdf', formData).subscribe({
+      next: (res) => {
+        this.uploadingPdf = false;
+        input.value = '';
+        if (res && res.success && res.fileName) {
+          if (!this.availablePdfs.includes(res.fileName)) {
+            this.availablePdfs = [...this.availablePdfs, res.fileName].sort();
+          }
+          if (targetObj) {
+            targetObj.nombrePdf = res.fileName;
+          }
+          Swal.fire('PDF Subido', `La plantilla "${res.fileName}" se subió y quedó seleccionada.`, 'success');
+        } else {
+          Swal.fire('Error', res?.error || 'No se pudo subir el PDF.', 'error');
+        }
+      },
+      error: (err) => {
+        this.uploadingPdf = false;
+        input.value = '';
+        Swal.fire('Error', err?.error?.error || 'Ocurrió un error al subir el archivo PDF.', 'error');
+      }
+    });
+  }
+
   filterAvailableRewards() {
     this.availableRewardsOptions = this.allRewards.filter(rew => {
       return !this.associatedRewards.some(assoc => assoc.idRecompensa === rew.idRecompensa);
@@ -687,12 +832,21 @@ export class ProjectsComponent implements OnInit {
   }
 
   onTypeChange() {
-    if (this.project.multiRecompensa == 1 && this.activeTab === 'rewards') {
-      // Keep it on rewards tab
-    } else if (this.project.multiRecompensa != 1 && this.activeTab === 'rewards') {
+    if (this.project.multiRecompensa != 1 && this.activeTab === 'rewards') {
       this.activeTab = 'general';
     }
     this.filterAvailableRewards();
+  }
+
+  toggleExternalUrl(checked: boolean) {
+    this.useExternalUrl = checked;
+    if (checked) {
+      if (!this.project.urlExterna || !String(this.project.urlExterna).trim()) {
+        this.project.urlExterna = 'https://qrewards.com.mx/corporativo/?t=';
+      }
+    } else {
+      this.project.urlExterna = '';
+    }
   }
 
   onSearch() {
@@ -704,7 +858,10 @@ export class ProjectsComponent implements OnInit {
 
   openNew() {
     this.project = {
+      idCliente: null,
+      idRecompensa: null,
       multiRecompensa: 0,
+      urlExterna: '',
       Activo: 1,
       numeroPaginas: 1,
       numeroCodigos: 1,
@@ -715,6 +872,7 @@ export class ProjectsComponent implements OnInit {
       ejeXQr: null,
       ejeYQr: null
     };
+    this.useExternalUrl = false;
     this.associatedRewards = [];
     this.activeTab = 'general';
     this.filterAvailableRewards();
@@ -722,7 +880,14 @@ export class ProjectsComponent implements OnInit {
   }
 
   editProject(project: any) {
-    this.project = { ...project };
+    this.project = {
+      ...project,
+      Activo: parseInt(project.Activo) === 1 ? 1 : 0,
+      multiRecompensa: parseInt(project.multiRecompensa) || 0,
+      montoVariable: parseInt(project.montoVariable) === 1 ? '1' : '0',
+      esQr: parseInt(project.esQr) === 1 ? 1 : 0
+    };
+    this.useExternalUrl = !!(this.project.urlExterna && String(this.project.urlExterna).trim() !== '');
     this.associatedRewards = [];
     this.activeTab = 'general';
     this.loadProjectRewards(project.idProyecto);
@@ -963,16 +1128,32 @@ export class ProjectsComponent implements OnInit {
     }
   }
 
+  // FPDF Write(10, text) imprime la línea base en Y_fpdf + 5 + 0.3*fontMm,
+  // por lo que el borde superior visual de las letras queda en: Y_visual = Y_fpdf + 5 - 0.5*fontMm.
+  // Compensamos ese desplazamiento de ~4-5 mm para que la caja arrastrada en el Diseñador coincida 1:1 con el texto impreso.
+  private fpdfYToVisualMm(fpdfY: any, fontPt: number): number {
+    const hasVal = fpdfY !== null && fpdfY !== undefined && fpdfY !== '';
+    const y = hasVal ? Number(fpdfY) : 50;
+    const fontMm = fontPt * (25.4 / 72);
+    return y + 5 - 0.5 * fontMm;
+  }
+
+  private visualPxToFpdfMm(pxY: number, fontPt: number): number {
+    const visualMm = pxY / this.pdfScale * (25.4 / 72);
+    const fontMm = fontPt * (25.4 / 72);
+    return Math.round(visualMm - 5 + 0.5 * fontMm);
+  }
+
   syncVisualBoxes() {
     const scale = this.pdfScale;
-    const toPx = (mm: number) => (mm || 50) / (25.4 / 72) * scale;
+    const hasCoord = (v: any) => v !== null && v !== undefined && v !== '';
+    const toPx = (mm: number) => mm / (25.4 / 72) * scale;
 
-    // Compute box dimensions based on fuenteTexto (pt) scaled to the canvas
-    // In PDF pts: text height ≈ fontPt, approx 12 chars wide for typical code
     const fontPt = parseFloat(this.visualTarget.fuenteTexto) || 12;
-    const boxH = Math.round(fontPt * scale * 1.25);          // height: line-height factor
-    const boxW = Math.round(fontPt * scale * 0.55 * 12);     // width: ~12 chars wide (each char ~0.55 of font size)
-    const montoW = Math.round(fontPt * scale * 0.55 * 7);    // monto box narrower
+    const boxH = Math.max(10, Math.round(fontPt * scale * 1.15));
+    const boxW = Math.max(36, Math.round(fontPt * scale * 0.58 * 14));
+    const montoFontPt = parseFloat(this.visualTarget.fuenteTextoMonto) || fontPt;
+    const montoW = Math.max(32, Math.round(montoFontPt * scale * 0.58 * 8));
 
     const boxes: any[] = [];
     
@@ -981,16 +1162,17 @@ export class ProjectsComponent implements OnInit {
     const qrPx = Math.round(toPx(qrSizeMm));
 
     if (isQr) {
-      const qrMmX = (this.visualTarget.ejeXQr !== null && this.visualTarget.ejeXQr !== undefined && this.visualTarget.ejeXQr !== '')
+      const qrMmX = hasCoord(this.visualTarget.ejeXQr)
                     ? Number(this.visualTarget.ejeXQr)
-                    : (Number(this.visualTarget.ejeX) || 151);
-      const qrMmY = (this.visualTarget.ejeYQr !== null && this.visualTarget.ejeYQr !== undefined && this.visualTarget.ejeYQr !== '')
+                    : (hasCoord(this.visualTarget.ejeX) ? Number(this.visualTarget.ejeX) : 50);
+      const qrMmY = hasCoord(this.visualTarget.ejeYQr)
                     ? Number(this.visualTarget.ejeYQr)
-                    : (Number(this.visualTarget.ejeY) || 197);
+                    : (hasCoord(this.visualTarget.ejeY) ? Number(this.visualTarget.ejeY) : 50);
       boxes.push({
         id: 'boxQr',
         label: 'Código QR',
         type: 'qr',
+        fontPt: fontPt,
         w: qrPx,
         h: qrPx,
         x: toPx(qrMmX),
@@ -1000,73 +1182,87 @@ export class ProjectsComponent implements OnInit {
       });
     }
 
+    const x1 = hasCoord(this.visualTarget.ejeX) ? Number(this.visualTarget.ejeX) : 50;
+    const y1 = hasCoord(this.visualTarget.ejeY) ? Number(this.visualTarget.ejeY) : 50;
     boxes.push({
       id: 'box1',
       label: isQr ? 'Código 1 (Texto)' : 'Código 1',
       type: 'codigo',
+      fontPt: fontPt,
       w: boxW,
       h: boxH,
-      x: toPx(this.visualTarget.ejeX),
-      y: toPx(this.visualTarget.ejeY),
-      mmX: this.visualTarget.ejeX || 50,
-      mmY: this.visualTarget.ejeY || 50
+      x: toPx(x1),
+      y: toPx(this.fpdfYToVisualMm(y1, fontPt)),
+      mmX: x1,
+      mmY: y1
     });
 
     if (this.showBox2()) {
+      const x2 = hasCoord(this.visualTarget.ejeX2) ? Number(this.visualTarget.ejeX2) : 50;
+      const y2 = hasCoord(this.visualTarget.ejeY2) ? Number(this.visualTarget.ejeY2) : 50;
       boxes.push({
         id: 'box2',
         label: 'Código 2',
         type: 'codigo',
+        fontPt: fontPt,
         w: boxW,
         h: boxH,
-        x: toPx(this.visualTarget.ejeX2),
-        y: toPx(this.visualTarget.ejeY2),
-        mmX: this.visualTarget.ejeX2 || 50,
-        mmY: this.visualTarget.ejeY2 || 50
+        x: toPx(x2),
+        y: toPx(this.fpdfYToVisualMm(y2, fontPt)),
+        mmX: x2,
+        mmY: y2
       });
     }
 
     if (this.showBox3()) {
+      const x3 = hasCoord(this.visualTarget.ejeX3) ? Number(this.visualTarget.ejeX3) : 50;
+      const y3 = hasCoord(this.visualTarget.ejeY3) ? Number(this.visualTarget.ejeY3) : 50;
       boxes.push({
         id: 'box3',
         label: 'Código 3',
         type: 'codigo',
+        fontPt: fontPt,
         w: boxW,
         h: boxH,
-        x: toPx(this.visualTarget.ejeX3),
-        y: toPx(this.visualTarget.ejeY3),
-        mmX: this.visualTarget.ejeX3 || 50,
-        mmY: this.visualTarget.ejeY3 || 50
+        x: toPx(x3),
+        y: toPx(this.fpdfYToVisualMm(y3, fontPt)),
+        mmX: x3,
+        mmY: y3
       });
     }
 
     if (this.showBox4()) {
+      const x4 = hasCoord(this.visualTarget.ejeX4) ? Number(this.visualTarget.ejeX4) : 50;
+      const y4 = hasCoord(this.visualTarget.ejeY4) ? Number(this.visualTarget.ejeY4) : 50;
       boxes.push({
         id: 'box4',
         label: 'Código 4',
         type: 'codigo',
+        fontPt: fontPt,
         w: boxW,
         h: boxH,
-        x: toPx(this.visualTarget.ejeX4),
-        y: toPx(this.visualTarget.ejeY4),
-        mmX: this.visualTarget.ejeX4 || 50,
-        mmY: this.visualTarget.ejeY4 || 50
+        x: toPx(x4),
+        y: toPx(this.fpdfYToVisualMm(y4, fontPt)),
+        mmX: x4,
+        mmY: y4
       });
     }
 
     if (this.showMontoBox()) {
-      const montoFontPt = parseFloat(this.visualTarget.fuenteTextoMonto) || fontPt;
-      const montoH = Math.round(montoFontPt * scale * 1.6);
+      const xm = hasCoord(this.visualTarget.ejeXMonto) ? Number(this.visualTarget.ejeXMonto) : 50;
+      const ym = hasCoord(this.visualTarget.ejeYMonto) ? Number(this.visualTarget.ejeYMonto) : 50;
+      const montoH = Math.max(10, Math.round(montoFontPt * scale * 1.15));
       boxes.push({
         id: 'boxMonto',
         label: 'Monto',
         type: 'monto',
+        fontPt: montoFontPt,
         w: montoW,
         h: montoH,
-        x: toPx(this.visualTarget.ejeXMonto),
-        y: toPx(this.visualTarget.ejeYMonto),
-        mmX: this.visualTarget.ejeXMonto || 50,
-        mmY: this.visualTarget.ejeYMonto || 50
+        x: toPx(xm),
+        y: toPx(this.fpdfYToVisualMm(ym, montoFontPt)),
+        mmX: xm,
+        mmY: ym
       });
     }
 
@@ -1104,7 +1300,18 @@ export class ProjectsComponent implements OnInit {
       this.draggedBox.y = newY;
 
       this.draggedBox.mmX = Math.round(newX / this.pdfScale * (25.4 / 72));
-      this.draggedBox.mmY = Math.round(newY / this.pdfScale * (25.4 / 72));
+      if (this.draggedBox.type === 'qr') {
+        this.draggedBox.mmY = Math.round(newY / this.pdfScale * (25.4 / 72));
+        this.visualTarget.ejeXQr = this.draggedBox.mmX;
+        this.visualTarget.ejeYQr = this.draggedBox.mmY;
+      } else {
+        this.draggedBox.mmY = this.visualPxToFpdfMm(newY, this.draggedBox.fontPt || 12);
+        if (this.draggedBox.id === 'box1') { this.visualTarget.ejeX = this.draggedBox.mmX; this.visualTarget.ejeY = this.draggedBox.mmY; }
+        else if (this.draggedBox.id === 'box2') { this.visualTarget.ejeX2 = this.draggedBox.mmX; this.visualTarget.ejeY2 = this.draggedBox.mmY; }
+        else if (this.draggedBox.id === 'box3') { this.visualTarget.ejeX3 = this.draggedBox.mmX; this.visualTarget.ejeY3 = this.draggedBox.mmY; }
+        else if (this.draggedBox.id === 'box4') { this.visualTarget.ejeX4 = this.draggedBox.mmX; this.visualTarget.ejeY4 = this.draggedBox.mmY; }
+        else if (this.draggedBox.id === 'boxMonto') { this.visualTarget.ejeXMonto = this.draggedBox.mmX; this.visualTarget.ejeYMonto = this.draggedBox.mmY; }
+      }
     };
 
     const mouseUpHandler = () => {
@@ -1177,5 +1384,105 @@ export class ProjectsComponent implements OnInit {
 
     this.visualEditorDialog = false;
     Swal.fire('Coordenadas Aplicadas', 'Presiona "Guardar Proyecto" para guardar los cambios de forma definitiva.', 'info');
+  }
+
+  private syncBoxesIntoVisualTarget() {
+    this.draggableBoxes.forEach(box => {
+      if (box.id === 'boxQr') {
+        this.visualTarget.ejeXQr = box.mmX;
+        this.visualTarget.ejeYQr = box.mmY;
+        if (this.pdfScale > 0) {
+          const mmFromPx = Math.round((box.w / this.pdfScale) * (25.4 / 72));
+          if (mmFromPx > 0) {
+            this.visualTarget.tamanoQr = mmFromPx;
+          }
+        }
+      } else if (box.id === 'box1') {
+        this.visualTarget.ejeX = box.mmX;
+        this.visualTarget.ejeY = box.mmY;
+      } else if (box.id === 'box2') {
+        this.visualTarget.ejeX2 = box.mmX;
+        this.visualTarget.ejeY2 = box.mmY;
+      } else if (box.id === 'box3') {
+        this.visualTarget.ejeX3 = box.mmX;
+        this.visualTarget.ejeY3 = box.mmY;
+      } else if (box.id === 'box4') {
+        this.visualTarget.ejeX4 = box.mmX;
+        this.visualTarget.ejeY4 = box.mmY;
+      } else if (box.id === 'boxMonto') {
+        this.visualTarget.ejeXMonto = box.mmX;
+        this.visualTarget.ejeYMonto = box.mmY;
+      }
+    });
+  }
+
+  testVisualPdfPrint() {
+    this.syncBoxesIntoVisualTarget();
+    this.testPdfPrint(this.visualTarget);
+  }
+
+  testPdfPrint(targetConfig: any) {
+    if (!targetConfig || !targetConfig.nombrePdf) {
+      Swal.fire('Plantilla requerida', 'Selecciona o sube primero una plantilla PDF para generar la impresión de prueba.', 'warning');
+      return;
+    }
+
+    this.testingPdf = true;
+    const payload = {
+      ...targetConfig,
+      idProyecto: this.project?.idProyecto || 0,
+      idRecompensa: targetConfig.idRecompensa || this.project?.idRecompensa || 0,
+      numeroCodigos: targetConfig.numeroCodigos || this.project?.numeroCodigos || 1
+    };
+
+    this.http.post<any>('backend/admin_api.php?action=test_pdf_preview', payload).subscribe({
+      next: (res) => {
+        this.testingPdf = false;
+        if (!res || res.error || !res.pdfBase64) {
+          Swal.fire('Error', res?.error || 'No se pudo generar la prueba de impresión.', 'error');
+          return;
+        }
+
+        const byteChars = atob(res.pdfBase64);
+        const byteNumbers = new Uint8Array(byteChars.length);
+        for (let i = 0; i < byteChars.length; i++) {
+          byteNumbers[i] = byteChars.charCodeAt(i);
+        }
+        const blob = new Blob([byteNumbers], { type: 'application/pdf' });
+
+        if (this.testPreviewBlobUrl) {
+          URL.revokeObjectURL(this.testPreviewBlobUrl);
+        }
+        this.testPreviewBlobUrl = URL.createObjectURL(blob);
+        this.testPreviewSafeUrl = this.sanitizer.bypassSecurityTrustResourceUrl(this.testPreviewBlobUrl);
+        this.testPreviewFileName = res.fileName || 'Prueba_Cupon.pdf';
+        this.testPreviewPages = res.pages || 1;
+        this.testPreviewDialog = true;
+      },
+      error: () => {
+        this.testingPdf = false;
+        Swal.fire('Error', 'Hubo un problema al generar el PDF de prueba.', 'error');
+      }
+    });
+  }
+
+  downloadTestPreviewPdf() {
+    if (!this.testPreviewBlobUrl) return;
+    const link = document.createElement('a');
+    link.style.display = 'none';
+    link.href = this.testPreviewBlobUrl;
+    link.setAttribute('download', this.testPreviewFileName);
+    document.body.appendChild(link);
+    link.click();
+    setTimeout(() => link.remove(), 300);
+  }
+
+  closeTestPreview() {
+    this.testPreviewDialog = false;
+    if (this.testPreviewBlobUrl) {
+      URL.revokeObjectURL(this.testPreviewBlobUrl);
+      this.testPreviewBlobUrl = '';
+    }
+    this.testPreviewSafeUrl = null;
   }
 }

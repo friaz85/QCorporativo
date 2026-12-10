@@ -52,6 +52,9 @@ function getDecryptedInput() {
     if ($parsed !== null) return $parsed;
 
     $raw = file_get_contents('php://input');
+    if ($raw === '' && PHP_SAPI === 'cli') {
+        $raw = stream_get_contents(STDIN);
+    }
     if (isset($_SERVER['HTTP_X_ENCRYPTED']) && $_SERVER['HTTP_X_ENCRYPTED'] === '1' && !empty($raw)) {
         $envelope = json_decode($raw, true);
         if (isset($envelope['d'])) {
@@ -74,7 +77,7 @@ function getDecryptedInput() {
 
 // Request Interception for Outgoing responses
 $action = $_GET['action'] ?? '';
-$isEncryptedRequest = (isset($_SERVER['HTTP_X_ENCRYPTED']) && $_SERVER['HTTP_X_ENCRYPTED'] === '1' && $action !== 'get_pdf' && $action !== 'download_layout' && $action !== 'upload_reward_image');
+$isEncryptedRequest = (isset($_SERVER['HTTP_X_ENCRYPTED']) && $_SERVER['HTTP_X_ENCRYPTED'] === '1' && $action !== 'get_pdf' && $action !== 'download_coupon' && $action !== 'download_layout' && $action !== 'upload_reward_image' && $action !== 'upload_pdf' && $action !== 'upload_codes');
 if ($isEncryptedRequest) {
     ob_start();
     register_shutdown_function(function() {

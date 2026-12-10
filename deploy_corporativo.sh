@@ -47,13 +47,14 @@ fi
 # ─────────────────────────────────────────────
 # 3. Limpiar carpeta remota (deploy limpio - preservando qpn y pdfs)
 # ─────────────────────────────────────────────
-echo "🧹 Limpiando carpeta remota (preservando backend/qpn y backend/pdfs)..."
+echo "🧹 Limpiando carpeta remota (preservando backend/qpn, backend/pdfs, backend/library y backend/img_recompensas)..."
 ssh -p $PORT -i $SSH_KEY $SERVER "
     mkdir -p $REMOTE_PATH/backend/qpn &&
     mkdir -p $REMOTE_PATH/backend/pdfs &&
     mkdir -p $REMOTE_PATH/backend/library &&
+    mkdir -p $REMOTE_PATH/backend/img_recompensas &&
     find $REMOTE_PATH -mindepth 1 ! -path '$REMOTE_PATH/backend*' -delete 2>/dev/null || true
-    find $REMOTE_PATH/backend -mindepth 1 ! -path '$REMOTE_PATH/backend/qpn*' ! -path '$REMOTE_PATH/backend/pdfs*' ! -path '$REMOTE_PATH/backend/library*' -delete 2>/dev/null || true
+    find $REMOTE_PATH/backend -mindepth 1 ! -path '$REMOTE_PATH/backend/qpn*' ! -path '$REMOTE_PATH/backend/pdfs*' ! -path '$REMOTE_PATH/backend/library*' ! -path '$REMOTE_PATH/backend/img_recompensas*' -delete 2>/dev/null || true
     echo 'Carpeta limpia y lista.'
 "
 
@@ -61,20 +62,22 @@ ssh -p $PORT -i $SSH_KEY $SERVER "
 # 4. Subir frontend
 # ─────────────────────────────────────────────
 echo "📤 Subiendo frontend..."
-rsync -avz --chmod=D755,F644 -e "ssh -p $PORT -i $SSH_KEY" "$DIST_PATH" "$SERVER:$REMOTE_PATH/"
+chmod -R u+rwX,go+rX "$DIST_PATH"
+rsync -avz --no-perms -e "ssh -p $PORT -i $SSH_KEY" "$DIST_PATH" "$SERVER:$REMOTE_PATH/"
 
 # ─────────────────────────────────────────────
 # 5. Subir backend
 # ─────────────────────────────────────────────
 echo "📤 Subiendo backend..."
-rsync -avz --chmod=D755,F644 -e "ssh -p $PORT -i $SSH_KEY" "backend/" "$SERVER:$REMOTE_PATH/backend/"
+chmod -R u+rwX,go+rX backend/
+rsync -avz --no-perms -e "ssh -p $PORT -i $SSH_KEY" "backend/" "$SERVER:$REMOTE_PATH/backend/"
 
 # ─────────────────────────────────────────────
 # 6. Subir archivos adicionales y asegurar permisos
 # ─────────────────────────────────────────────
 echo "📤 Subiendo archivos de la raíz php..."
 scp -P $PORT -i $SSH_KEY check_telefonia.php describe_ce.php schema.php kre-ta-temp-check.php "$SERVER:$REMOTE_PATH/"
-ssh -p $PORT -i $SSH_KEY $SERVER "chmod 755 $REMOTE_PATH $REMOTE_PATH/backend"
+ssh -p $PORT -i $SSH_KEY $SERVER "find $REMOTE_PATH -type d -exec chmod 755 {} + && find $REMOTE_PATH -type f -exec chmod 644 {} +"
 
 echo ""
 echo "✅ Despliegue completado: https://qrewards.com.mx/corporativo/"

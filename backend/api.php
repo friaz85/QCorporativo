@@ -18,6 +18,9 @@ try {
         case 'validate':
             validateCode($mysqli);
             break;
+        case 'validateToken':
+            validateToken($mysqli);
+            break;
         case 'getTelefonia':
             getTelefonia($mysqli);
             break;
@@ -29,6 +32,9 @@ try {
             break;
         case 'markDownloaded':
             markDownloaded($mysqli);
+            break;
+        case 'download_coupon':
+            downloadCoupon();
             break;
         default:
             echo json_encode(['error' => 'Invalid action']);
@@ -170,7 +176,7 @@ function validateCode($mysqli) {
 
         if ($reg && strtolower(trim($reg['Correo'])) === strtolower(trim($email))) {
             // El correo ingresado es el mismo que realizó el canje
-            if (empty($reg['FechaDescarga']) || $reg['FechaDescarga'] === '0000-00-00 00:00:00') {
+            if (empty($reg['FechaDescarga'])) {
                 // No se ha descargado el cupón todavía -> Permite ver/descargar cupón
                 echo json_encode([
                     'success' => true,
@@ -196,7 +202,7 @@ function validateCode($mysqli) {
             SELECT r.idRecompensa, r.Recompensa, r.TA 
             FROM tblRecompensa r 
             JOIN tblRecompensaProyecto rp ON r.idRecompensa = rp.idRecompensa 
-            WHERE rp.idProyecto = ?
+            WHERE rp.idProyecto = ? AND rp.Activo = 1
         ");
         $stmtRewards->bind_param("i", $codigo['idProyecto']);
         $stmtRewards->execute();
@@ -259,11 +265,214 @@ function validateCode($mysqli) {
     }
 }
 
+function validateToken($mysqli) {
+    $data = getDecryptedInput();
+    $token = trim((string)($data['token'] ?? ($_GET['token'] ?? '')));
+
+    if (empty($token)) {
+        echo json_encode(['error' => 'El enlace no es válido.']);
+        return;
+    }
+
+    $stmt = safePrepare($mysqli, "
+        SELECT r.idRegistro, r.idUsuario, r.idCodigoEntrada, r.idCodigoSalida, r.idProyecto,
+               r.ArchivoRecompensa, r.Estatus, r.Activo as regActivo, r.FechaDescarga,
+               p.Proyecto, p.multiRecompensa, p.idRecompensa as projRecompensa
+        FROM tblRegistro r
+        JOIN tblProyecto p ON r.idProyecto = p.idProyecto
+        WHERE r.Token = ?
+        LIMIT 1
+    ");
+    $stmt->bind_param("s", $token);
+    $stmt->execute();
+    $reg = $stmt->get_result()->fetch_assoc();
+
+    if (!$reg) {
+        echo json_encode(['error' => 'El enlace no es válido o no existe.']);
+        return;
+    }
+
+    // Si ya fue procesado / canjeado: en modo Token (?t=), una vez generado/descargado el cupón el link queda desactivado igual que en corcholatascorp
+    $alreadyRedeemed = ((int)$reg['Estatus'] !== 0 || (int)$reg['idCodigoSalida'] > 0 || !empty($reg['ArchivoRecompensa']));
+    if ($alreadyRedeemed) {
+        echo json_encode([
+            'error' => 'El cupón digital YA HA SIDO DESCARGADO previamente por lo que ESTE LINK HA QUEDADO DESACTIVADO.',
+            'alreadyUsed' => true
+        ]);
+        return;
+    }
+
+    // Si el proyecto es Multirecompensa (o tiene recompensas asociadas en tblRecompensaProyecto)
+    $stmtRewards = safePrepare($mysqli, "
+        SELECT r.idRecompensa, r.Recompensa, r.TA
+        FROM tblRecompensa r
+        JOIN tblRecompensaProyecto rp ON r.idRecompensa = rp.idRecompensa
+        WHERE rp.idProyecto = ? AND rp.Activo = 1
+    ");
+    $stmtRewards->bind_param("i", $reg['idProyecto']);
+    $stmtRewards->execute();
+    $resRewards = $stmtRewards->get_result();
+    $rewards = [];
+    while ($row = $resRewards->fetch_assoc()) {
+        $rewards[] = $row;
+    }
+
+    if (!empty($rewards)) {
+        echo json_encode([
+            'success' => true,
+            'status' => 'MULTI_REWARD',
+            'rewards' => $rewards,
+            'idProyecto' => (int)$reg['idProyecto'],
+            'idRegistro' => (int)$reg['idRegistro']
+        ]);
+        return;
+    }
+
+    // Si no tiene multirecompensa pero es de Tiempo Aire directo por Token
+    $idRec = (int)($reg['projRecompensa'] ?? 0);
+    if ($idRec > 0) {
+        $stmtRec = safePrepare($mysqli, "SELECT TA, Recompensa FROM tblRecompensa WHERE idRecompensa = ?");
+        $stmtRec->bind_param("i", $idRec);
+        $stmtRec->execute();
+        $recRow = $stmtRec->get_result()->fetch_assoc();
+        if ($recRow && (int)$recRow['TA'] === 1) {
+            echo json_encode([
+                'success' => true,
+                'status' => 'REQUIRE_TELEPHONY',
+                'idProyecto' => (int)$reg['idProyecto'],
+                'idRecompensa' => $idRec,
+                'idRegistro' => (int)$reg['idRegistro']
+            ]);
+            return;
+        }
+    }
+
+    echo json_encode(['error' => 'Este proyecto aún no tiene recompensas configuradas.']);
+}
+
+function finalizeTokenRedemption($mysqli, $regProyecto, $idRecompensa) {
+    $date = date('Y-m-d H:i:s');
+    $idRegistro = (int)$regProyecto['idRegistro'];
+    $idProyecto = (int)$regProyecto['idProyecto'];
+
+    $stmtCS = safePrepare($mysqli, "SELECT * FROM tblCodigoSalida WHERE idProyecto = ? AND idRecompensa = ? AND Activo = 1 LIMIT 1");
+    $stmtCS->bind_param("ii", $idProyecto, $idRecompensa);
+    $stmtCS->execute();
+    $codigoSalida = $stmtCS->get_result()->fetch_assoc();
+
+    if (!$codigoSalida) {
+        // Fallback: buscar solo por idRecompensa si los códigos se cargaron sin proyecto específico
+        $stmtCS2 = safePrepare($mysqli, "SELECT * FROM tblCodigoSalida WHERE idRecompensa = ? AND Activo = 1 LIMIT 1");
+        $stmtCS2->bind_param("i", $idRecompensa);
+        $stmtCS2->execute();
+        $codigoSalida = $stmtCS2->get_result()->fetch_assoc();
+    }
+
+    if (!$codigoSalida) {
+        return ['error' => 'Por el momento esta recompensa se encuentra agotada (sin stock). Por favor elige otra opción.'];
+    }
+
+    for ($j = 1; $j <= 8; $j++) {
+        $colName = "CodigoSalida" . ($j === 1 ? "" : $j);
+        if (isset($codigoSalida[$colName])) {
+            $codigoSalida[$colName] = decryptDB($codigoSalida[$colName]);
+        }
+    }
+    $idCS = (int)$codigoSalida['idCodigoSalida'];
+
+    // Sobrescribir configuración de PDF desde tblRecompensaProyecto si existe
+    $stmtRP = safePrepare($mysqli, "
+        SELECT nombrePdf, ejeX, ejeY, fuenteTexto, colorTexto, numeroPaginas,
+               numeroCodigos, MontoRecarga, ejeX2, ejeY2, ejeX3, ejeY3, ejeX4, ejeY4,
+               ejeXMonto, ejeYMonto, montoVariable, colorTextoMonto, fuenteTextoMonto,
+               esQr, tamanoQr, ejeXQr, ejeYQr
+        FROM tblRecompensaProyecto
+        WHERE idProyecto = ? AND idRecompensa = ?
+        LIMIT 1
+    ");
+    $stmtRP->bind_param("ii", $idProyecto, $idRecompensa);
+    $stmtRP->execute();
+    $rpConfig = $stmtRP->get_result()->fetch_assoc();
+    if ($rpConfig) {
+        foreach ($rpConfig as $key => $val) {
+            if ($val !== null && $val !== '') {
+                $regProyecto[$key] = $val;
+            }
+        }
+    }
+
+    writeLog("Generando PDF por Token para Proyecto: $idProyecto, Recompensa: $idRecompensa, Registro: $idRegistro");
+    $pdfUrl = generateCouponPDF($regProyecto, $codigoSalida);
+    writeLog("PDF por Token Generado: $pdfUrl");
+
+    // Quemar código de salida y marcar registro como canjeado (Estatus = 5)
+    $stmtUpdateCS = safePrepare($mysqli, "UPDATE tblCodigoSalida SET Activo = 0, FechaAsignado = ? WHERE idCodigoSalida = ?");
+    $stmtUpdateCS->bind_param("si", $date, $idCS);
+    $stmtUpdateCS->execute();
+
+    $stmtUpdateReg = safePrepare($mysqli, "UPDATE tblRegistro SET idCodigoSalida = ?, ArchivoRecompensa = ?, Estatus = 5, Activo = 0, FechaDescarga = ? WHERE idRegistro = ?");
+    $stmtUpdateReg->bind_param("issi", $idCS, $pdfUrl, $date, $idRegistro);
+    $stmtUpdateReg->execute();
+
+    return [
+        'success' => true,
+        'status' => 'SUCCESS',
+        'pdfUrl' => $pdfUrl,
+        'idRegistro' => $idRegistro,
+        'message' => '¡Felicidades! Tu cupón ha sido generado.'
+    ];
+}
+
 function selectReward($mysqli) {
     $data = getDecryptedInput();
     $email = $data['email'] ?? '';
     $code = $data['code'] ?? '';
-    $idRecompensa = $data['idRecompensa'] ?? 0;
+    $token = trim((string)($data['token'] ?? ''));
+    $idRecompensa = (int)($data['idRecompensa'] ?? 0);
+
+    // Flujo por Token (WhatsApp urlExterna)
+    if (!empty($token)) {
+        $stmtTok = safePrepare($mysqli, "
+            SELECT p.*, r.idRegistro, r.idUsuario, r.idCodigoEntrada, r.idCodigoSalida,
+                   r.ArchivoRecompensa, r.Estatus
+            FROM tblRegistro r
+            JOIN tblProyecto p ON r.idProyecto = p.idProyecto
+            WHERE r.Token = ?
+            LIMIT 1
+        ");
+        $stmtTok->bind_param("s", $token);
+        $stmtTok->execute();
+        $regProyecto = $stmtTok->get_result()->fetch_assoc();
+
+        if (!$regProyecto || (int)$regProyecto['Estatus'] !== 0 || (int)$regProyecto['idCodigoSalida'] > 0 || !empty($regProyecto['ArchivoRecompensa'])) {
+            echo json_encode(['error' => 'Esta recompensa ya fue canjeada o el enlace no es válido.']);
+            return;
+        }
+
+        $stmtRec = safePrepare($mysqli, "SELECT TA, Recompensa FROM tblRecompensa WHERE idRecompensa = ?");
+        $stmtRec->bind_param("i", $idRecompensa);
+        $stmtRec->execute();
+        $recompensa = $stmtRec->get_result()->fetch_assoc();
+
+        if (!$recompensa) {
+            echo json_encode(['error' => 'Recompensa no encontrada']);
+            return;
+        }
+
+        if ((int)$recompensa['TA'] === 1) {
+            echo json_encode([
+                'success' => true,
+                'status' => 'REQUIRE_TELEPHONY',
+                'idProyecto' => (int)$regProyecto['idProyecto'],
+                'idRecompensa' => $idRecompensa,
+                'idRegistro' => (int)$regProyecto['idRegistro']
+            ]);
+        } else {
+            $result = finalizeTokenRedemption($mysqli, $regProyecto, $idRecompensa);
+            echo json_encode($result);
+        }
+        return;
+    }
 
     $stmt = safePrepare($mysqli, "SELECT ce.*, p.*, ce.Activo as codigoActivo FROM tblCodigoEntrada ce JOIN tblProyecto p ON ce.idProyecto = p.idProyecto WHERE ce.CodigoEntrada = ?");
     $stmt->bind_param("s", $code);
@@ -342,10 +551,16 @@ function finalizeRedemption($mysqli, $codigo, $email, $idRecompensa, $preAssigne
                 $valCS = 'N/A';
             }
         } else {
-            $stmtCS = safePrepare($mysqli, "SELECT * FROM tblCodigoSalida WHERE idRecompensa = ? AND Activo = 1 LIMIT 1");
-            $stmtCS->bind_param("i", $idRecompensa);
+            $stmtCS = safePrepare($mysqli, "SELECT * FROM tblCodigoSalida WHERE idProyecto = ? AND idRecompensa = ? AND Activo = 1 LIMIT 1");
+            $stmtCS->bind_param("ii", $codigo['idProyecto'], $idRecompensa);
             $stmtCS->execute();
             $codigoSalida = $stmtCS->get_result()->fetch_assoc();
+            if (!$codigoSalida) {
+                $stmtCS2 = safePrepare($mysqli, "SELECT * FROM tblCodigoSalida WHERE idRecompensa = ? AND Activo = 1 LIMIT 1");
+                $stmtCS2->bind_param("i", $idRecompensa);
+                $stmtCS2->execute();
+                $codigoSalida = $stmtCS2->get_result()->fetch_assoc();
+            }
             if ($codigoSalida) {
                 for ($j = 1; $j <= 8; $j++) {
                     $colName = "CodigoSalida" . ($j === 1 ? "" : $j);
@@ -422,11 +637,17 @@ function finalizeRedemption($mysqli, $codigo, $email, $idRecompensa, $preAssigne
 }
 
 function setPDFTextColor($pdf, $colorHex) {
-    if (empty($colorHex)) {
+    if ($colorHex === null || $colorHex === '') {
         $pdf->SetTextColor(0, 0, 0);
         return;
     }
-    $colorHex = ltrim($colorHex, '#');
+    $colorStr = trim((string)$colorHex);
+    if (ctype_digit($colorStr) && strlen($colorStr) <= 3 && (int)$colorStr <= 255) {
+        $gray = (int)$colorStr;
+        $pdf->SetTextColor($gray, $gray, $gray);
+        return;
+    }
+    $colorHex = ltrim($colorStr, '#');
     if (strlen($colorHex) == 6) {
         $r = hexdec(substr($colorHex, 0, 2));
         $g = hexdec(substr($colorHex, 2, 2));
@@ -447,17 +668,28 @@ function generateCouponPDF($proyecto, $codigoSalida) {
     require_once($libPath . 'fpdf181/fpdf.php');
     require_once($libPath . 'fpdi2/src/autoload.php');
 
+    // Si no se configuró PDF o no existe en el servidor, lanzar excepción clara para no quemar el código/token con un 404
+    if (empty($proyecto['nombrePdf'])) {
+        throw new Exception("La recompensa seleccionada no tiene una plantilla PDF configurada en el proyecto.");
+    }
+
     $templatePath = __DIR__ . '/qpn/' . $proyecto['nombrePdf'];
-    
     if (!file_exists($templatePath)) {
-        return "https://prestaprenda.qrewards.com.mx/restAPI/pdfs/not_found.pdf";
+        $altTemplatePath = '/home/customer/www/prestaprenda.qrewards.com.mx/public_html/restAPI/qpn/' . $proyecto['nombrePdf'];
+        if (file_exists($altTemplatePath)) {
+            $templatePath = $altTemplatePath;
+        } else {
+            throw new Exception("No se encontró la plantilla PDF en el servidor: " . $proyecto['nombrePdf']);
+        }
     }
 
     $pdf = new \setasign\Fpdi\Fpdi();
-    $pdf->setSourceFile($templatePath);
+    $pdf->SetAutoPageBreak(false);
+    $totalSourcePages = $pdf->setSourceFile($templatePath);
     $tplIdx = $pdf->importPage(1);
     $size = $pdf->getTemplateSize($tplIdx);
-    $pdf->AddPage('P', array($size['width'], $size['height']));
+    $orient = !empty($size['orientation']) ? $size['orientation'] : ($size['width'] > $size['height'] ? 'L' : 'P');
+    $pdf->AddPage($orient, array($size['width'], $size['height']));
     $pdf->useTemplate($tplIdx);
 
     // Aplicar color para los códigos
@@ -554,14 +786,68 @@ function generateCouponPDF($proyecto, $codigoSalida) {
         }
     }
 
-    $outputDir = '/home/customer/www/prestaprenda.qrewards.com.mx/public_html/restAPI/pdfs/';
+    // Importar páginas adicionales (2..N) si la plantilla tiene términos/instrucciones en páginas subsecuentes
+    $maxPages = !empty($proyecto['numeroPaginas']) && (int)$proyecto['numeroPaginas'] > 1
+                ? min((int)$proyecto['numeroPaginas'], $totalSourcePages)
+                : $totalSourcePages;
+    if ($totalSourcePages > 1 && $maxPages > 1) {
+        for ($pageNo = 2; $pageNo <= $maxPages; $pageNo++) {
+            $nextTpl = $pdf->importPage($pageNo);
+            $nextSize = $pdf->getTemplateSize($nextTpl);
+            $nextOrient = !empty($nextSize['orientation']) ? $nextSize['orientation'] : ($nextSize['width'] > $nextSize['height'] ? 'L' : 'P');
+            $pdf->AddPage($nextOrient, array($nextSize['width'], $nextSize['height']));
+            $pdf->useTemplate($nextTpl);
+        }
+    }
+
+    $outputDir = __DIR__ . '/pdfs/';
+    if (!is_dir($outputDir)) {
+        @mkdir($outputDir, 0755, true);
+    }
     $fileName = 'coupon_' . time() . '_' . rand(1000, 9999) . '.pdf';
     $fullPath = $outputDir . $fileName;
     
     $pdf->Output($fullPath, 'F');
+    @chmod($fullPath, 0644);
 
-    // Retornamos la URL pública para la descarga
-    return 'https://prestaprenda.qrewards.com.mx/restAPI/pdfs/' . $fileName;
+    // Guardar copia de respaldo en restAPI/pdfs/
+    $waPdfDir = '/home/customer/www/prestaprenda.qrewards.com.mx/public_html/restAPI/pdfs/';
+    if (is_dir($waPdfDir)) {
+        @copy($fullPath, $waPdfDir . $fileName);
+        @chmod($waPdfDir . $fileName, 0644);
+    }
+
+    // Retornamos endpoint de descarga directa en el mismo dominio (con Content-Disposition: attachment)
+    return 'https://qrewards.com.mx/corporativo/backend/api.php?action=download_coupon&file=' . urlencode($fileName);
+}
+
+function downloadCoupon() {
+    $file = basename($_GET['file'] ?? '');
+    if (empty($file) || strtolower(pathinfo($file, PATHINFO_EXTENSION)) !== 'pdf') {
+        http_response_code(404);
+        echo 'Cupón no válido.';
+        exit;
+    }
+
+    $localPath = __DIR__ . '/pdfs/' . $file;
+    $waPath = '/home/customer/www/prestaprenda.qrewards.com.mx/public_html/restAPI/pdfs/' . $file;
+    $targetPath = file_exists($localPath) ? $localPath : (file_exists($waPath) ? $waPath : '');
+
+    if ($targetPath === '') {
+        http_response_code(404);
+        echo 'El archivo del cupón no fue encontrado.';
+        exit;
+    }
+
+    if (ob_get_level()) {
+        @ob_end_clean();
+    }
+    header('Content-Type: application/pdf');
+    header('Content-Disposition: attachment; filename="Cupon.pdf"');
+    header('Content-Length: ' . filesize($targetPath));
+    header('Cache-Control: private, max-age=0, must-revalidate');
+    readfile($targetPath);
+    exit;
 }
 
 function getTelefonia($mysqli) {
@@ -574,46 +860,98 @@ function getTelefonia($mysqli) {
 function processRecharge($mysqli) {
     $data = getDecryptedInput();
     $phone = $data['phone'] ?? '';
-    $idTelefonia = $data['idTelefonia'] ?? 0;
+    $idTelefonia = (int)($data['idTelefonia'] ?? 0);
     $code = $data['code'] ?? '';
+    $token = trim((string)($data['token'] ?? ''));
     $email = $data['email'] ?? '';
-    $idRecompensa = $data['idRecompensa'] ?? 0;
+    $idRecompensa = (int)($data['idRecompensa'] ?? 0);
 
-    // 1. Validar código y obtener datos
-    $stmt = safePrepare($mysqli, "SELECT ce.*, p.*, ce.Activo as codigoActivo FROM tblCodigoEntrada ce JOIN tblProyecto p ON ce.idProyecto = p.idProyecto WHERE ce.CodigoEntrada = ?");
-    $stmt->bind_param("s", $code);
-    $stmt->execute();
-    $codigo = $stmt->get_result()->fetch_assoc();
+    // 1. Validar por Token (WhatsApp urlExterna) o por Código de Entrada (Web)
+    if (!empty($token)) {
+        $stmtTok = safePrepare($mysqli, "SELECT idRegistro, idUsuario, idProyecto, Estatus, idCodigoSalida, ArchivoRecompensa FROM tblRegistro WHERE Token = ? LIMIT 1");
+        $stmtTok->bind_param("s", $token);
+        $stmtTok->execute();
+        $regTok = $stmtTok->get_result()->fetch_assoc();
 
-    if (!$codigo || $codigo['codigoActivo'] == 0) {
-        echo json_encode(['error' => 'Este código ya ha sido procesado o no es válido.']);
-        return;
+        if (!$regTok || (int)$regTok['Estatus'] !== 0 || (int)$regTok['idCodigoSalida'] > 0 || !empty($regTok['ArchivoRecompensa'])) {
+            echo json_encode(['error' => 'Esta recarga ya ha sido procesada o el enlace no es válido.']);
+            return;
+        }
+        $idRegistro = (int)$regTok['idRegistro'];
+        $idProyecto = (int)$regTok['idProyecto'];
+
+        // Obtener SKU de telefonía y CodigoRecarga (de tblRecompensa o MontoRecarga de tblRecompensaProyecto/tblProyecto)
+        $stmtSku = safePrepare($mysqli, "
+            SELECT t.SKU as Prefijo, r.CodigoRecarga, rp.MontoRecarga as rpMonto, p.MontoRecarga as pMonto
+            FROM tblTelefonia t
+            JOIN tblRecompensa r ON r.idRecompensa = ?
+            JOIN tblProyecto p ON p.idProyecto = ?
+            LEFT JOIN tblRecompensaProyecto rp ON rp.idProyecto = p.idProyecto AND rp.idRecompensa = r.idRecompensa
+            WHERE t.idTelefonia = ?
+        ");
+        $stmtSku->bind_param("iii", $idRecompensa, $idProyecto, $idTelefonia);
+        $stmtSku->execute();
+        $skuData = $stmtSku->get_result()->fetch_assoc();
+        $sufijoRaw = !empty($skuData['CodigoRecarga'])
+                     ? trim((string)$skuData['CodigoRecarga'])
+                     : (!empty($skuData['rpMonto']) ? trim((string)$skuData['rpMonto']) : trim((string)($skuData['pMonto'] ?? '')));
+        $sufijo = ctype_digit($sufijoRaw) ? str_pad((string)(int)$sufijoRaw, 3, '0', STR_PAD_LEFT) : $sufijoRaw;
+        $sku = ($skuData['Prefijo'] ?? '') . $sufijo;
+
+        if (empty($skuData['Prefijo']) || empty($sufijo)) {
+            echo json_encode(['error' => 'Configuración de recarga no válida (SKU incompleto)']);
+            return;
+        }
+
+        // Marcar registro preventivamente como utilizado para evitar doble recarga
+        $stmtLock = safePrepare($mysqli, "UPDATE tblRegistro SET Estatus = 1, Activo = 0 WHERE idRegistro = ?");
+        $stmtLock->bind_param("i", $idRegistro);
+        $stmtLock->execute();
+
+        $result = [
+            'success' => true,
+            'status' => 'SUCCESS',
+            'idRegistro' => $idRegistro,
+            'message' => 'Tu recarga ha sido procesada con éxito.'
+        ];
+    } else {
+        $stmt = safePrepare($mysqli, "SELECT ce.*, p.*, ce.Activo as codigoActivo FROM tblCodigoEntrada ce JOIN tblProyecto p ON ce.idProyecto = p.idProyecto WHERE ce.CodigoEntrada = ?");
+        $stmt->bind_param("s", $code);
+        $stmt->execute();
+        $codigo = $stmt->get_result()->fetch_assoc();
+
+        if (!$codigo || $codigo['codigoActivo'] == 0) {
+            echo json_encode(['error' => 'Este código ya ha sido procesado o no es válido.']);
+            return;
+        }
+
+        // 2. Obtener SKU de telefonía y CodigoRecarga de recompensa
+        $stmtSku = safePrepare($mysqli, "
+            SELECT t.SKU as Prefijo, r.CodigoRecarga 
+            FROM tblTelefonia t, tblRecompensa r 
+            WHERE t.idTelefonia = ? AND r.idRecompensa = ?
+        ");
+        $stmtSku->bind_param("ii", $idTelefonia, $idRecompensa);
+        $stmtSku->execute();
+        $skuData = $stmtSku->get_result()->fetch_assoc();
+        
+        $sufijoRaw = trim((string)($skuData['CodigoRecarga'] ?? ''));
+        $sufijo = ctype_digit($sufijoRaw) ? str_pad((string)(int)$sufijoRaw, 3, '0', STR_PAD_LEFT) : $sufijoRaw;
+        $sku = ($skuData['Prefijo'] ?? '') . $sufijo;
+
+        if (empty($skuData['Prefijo']) || empty($sufijo)) {
+            echo json_encode(['error' => 'Configuración de recarga no válida (SKU incompleto)']);
+            return;
+        }
+
+        // 3. Registrar preventivamente en la base de datos
+        $result = finalizeRedemption($mysqli, $codigo, $email, $idRecompensa);
+        if (!$result['success']) {
+            echo json_encode($result);
+            return;
+        }
+        $idRegistro = $result['idRegistro'];
     }
-
-    // 2. Obtener SKU de telefonía y CodigoRecarga de recompensa
-    $stmtSku = safePrepare($mysqli, "
-        SELECT t.SKU as Prefijo, r.CodigoRecarga 
-        FROM tblTelefonia t, tblRecompensa r 
-        WHERE t.idTelefonia = ? AND r.idRecompensa = ?
-    ");
-    $stmtSku->bind_param("ii", $idTelefonia, $idRecompensa);
-    $stmtSku->execute();
-    $skuData = $stmtSku->get_result()->fetch_assoc();
-    
-    $sku = ($skuData['Prefijo'] ?? '') . ($skuData['CodigoRecarga'] ?? '');
-
-    if (empty($sku)) {
-        echo json_encode(['error' => 'Configuración de recarga no válida (SKU incompleto)']);
-        return;
-    }
-
-    // 3. Registrar preventivamente en la base de datos
-    $result = finalizeRedemption($mysqli, $codigo, $email, $idRecompensa);
-    if (!$result['success']) {
-        echo json_encode($result);
-        return;
-    }
-    $idRegistro = $result['idRegistro'];
 
     // Actualizamos con datos de telefonía en tblRegistro y tblUsuario
     $stmtUpdateReg = safePrepare($mysqli, "UPDATE tblRegistro SET Celular = ?, idTelefonia = ? WHERE idRegistro = ?");
@@ -701,7 +1039,7 @@ function markDownloaded($mysqli) {
         return;
     }
 
-    $stmt = safePrepare($mysqli, "UPDATE tblRegistro SET FechaDescarga = NOW() WHERE idRegistro = ? AND (FechaDescarga IS NULL OR FechaDescarga = '0000-00-00 00:00:00')");
+    $stmt = safePrepare($mysqli, "UPDATE tblRegistro SET FechaDescarga = NOW() WHERE idRegistro = ? AND FechaDescarga IS NULL");
     $stmt->bind_param("i", $idRegistro);
     $stmt->execute();
 

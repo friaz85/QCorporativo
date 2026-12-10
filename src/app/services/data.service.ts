@@ -10,8 +10,12 @@ export class DataService {
 
   constructor(private http: HttpClient) { }
 
-  validateCode(email: string, code: string): Observable<any> {
-    return this.http.post(`${this.apiUrl}?action=validate`, { email, code });
+  validateCode(email: string, code: string, captcha: string = ''): Observable<any> {
+    return this.http.post(`${this.apiUrl}?action=validate`, { email, code, captcha });
+  }
+
+  validateToken(token: string): Observable<any> {
+    return this.http.post(`${this.apiUrl}?action=validateToken`, { token });
   }
 
   getTelefonia(): Observable<any> {
